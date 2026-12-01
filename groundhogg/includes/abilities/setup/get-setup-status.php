@@ -3,6 +3,7 @@
 namespace Groundhogg\Abilities\Setup;
 
 use Groundhogg\Abilities\Ability;
+use Groundhogg\Multilingual;
 use Groundhogg\Plugin;
 use function Groundhogg\get_primary_owner;
 
@@ -78,6 +79,41 @@ class Get_Setup_Status extends Ability {
 							'critical'    => [ 'type' => 'integer' ],
 						],
 					],
+					'languages' => [
+						'type'        => 'object',
+						'description' => __( 'The languages the site is in and the languages contacts get emails in, as WordPress locales like fr_FR. A contact without a language set gets the default one.', 'groundhogg' ),
+						'properties'  => [
+							'plugin'  => [
+								'type'        => 'string',
+								'description' => __( 'The multilingual plugin the languages come from: wpml, polylang or translatepress. Empty when the site is in one language.', 'groundhogg' ),
+							],
+							'default' => [ 'type' => 'string' ],
+							'site'    => [
+								'type'  => 'array',
+								'items' => [
+									'type'       => 'object',
+									'properties' => [
+										'locale'   => [ 'type' => 'string' ],
+										'name'     => [ 'type' => 'string' ],
+										'default'  => [ 'type' => 'boolean' ],
+										'contacts' => [ 'type' => 'integer' ],
+									],
+								],
+							],
+							'other'   => [
+								'type'        => 'array',
+								'description' => __( 'Languages contacts have that the site isn\'t in, for example from their WordPress user profile.', 'groundhogg' ),
+								'items'       => [
+									'type'       => 'object',
+									'properties' => [
+										'locale'   => [ 'type' => 'string' ],
+										'name'     => [ 'type' => 'string' ],
+										'contacts' => [ 'type' => 'integer' ],
+									],
+								],
+							],
+						],
+					],
 					'checks'  => [
 						'type'  => 'array',
 						'items' => [
@@ -132,8 +168,47 @@ class Get_Setup_Status extends Ability {
 		}
 
 		return [
-			'summary' => $summary,
-			'checks'  => $checks,
+			'summary'   => $summary,
+			'languages' => $this->languages(),
+			'checks'    => $checks,
+		];
+	}
+
+	/**
+	 * The site's languages and how many contacts get emails in each
+	 *
+	 * @return array
+	 */
+	protected function languages(): array {
+
+		$default = Multilingual::get_default_locale();
+		$counts  = Multilingual::count_contacts_by_locale();
+
+		$site = array_map( function ( $language ) use ( &$counts ) {
+
+			$language['contacts'] = $counts[ $language['locale'] ] ?? 0;
+			unset( $counts[ $language['locale'] ] );
+
+			return $language;
+		}, Multilingual::get_site_languages() );
+
+		arsort( $counts );
+
+		$other = [];
+
+		foreach ( $counts as $locale => $count ) {
+			$other[] = [
+				'locale'   => $locale,
+				'name'     => Multilingual::get_locale_name( $locale ),
+				'contacts' => $count,
+			];
+		}
+
+		return [
+			'plugin'  => Multilingual::get_plugin(),
+			'default' => $default,
+			'site'    => $site,
+			'other'   => $other,
 		];
 	}
 
@@ -317,7 +392,9 @@ class Get_Setup_Status extends Ability {
 			'background_tasks' => [ 'either', __( 'Background tasks run on WordPress cron, so check it with groundhogg/get-cron-status (wordpress_cron) first: if it\'s turned off and not running, a person needs to add the cron job that calls wp-cron.php. groundhogg/query-table (table "background_tasks") shows the stuck tasks.', 'groundhogg' ), [ 'groundhogg/get-cron-status', 'groundhogg/query-table' ] ],
 			'database'         => [ 'person', __( 'A person runs the installation again from the link, which creates missing tables and runs pending updates.', 'groundhogg' ) ],
 			'permalinks'       => [ 'person', __( 'A person changes Settings › Permalinks to anything but Plain.', 'groundhogg' ) ],
+			'private_files'    => [ 'person', __( 'Either private files can be downloaded, because the server doesn\'t read the .htaccess file that protects the uploads folder (how nginx works), or the server blocks the public email fonts and video thumbnails folders inside it. Either way a person, or their host, puts the nginx rules from the check\'s description in the site\'s server config, in place of any rule that denies the whole uploads folder, and reloads nginx. On Apache, AllowOverride has to allow the folders\' .htaccess files. If the check couldn\'t run, the site can\'t make requests to itself, which Site Health\'s loopback test covers.', 'groundhogg' ) ],
 			'safe_mode'        => [ 'person', __( 'A person turns off safe mode from the link, once whatever it was turned on for is solved.', 'groundhogg' ) ],
+			'ai'               => [ 'person', __( 'AI features on the site\'s own key need a key for an AI provider, which a person adds in Settings › Connectors. Never ask for the key in chat. They can also turn AI features off, or limit the requests a month, on the AI features tab of the plugin\'s AI page.', 'groundhogg' ) ],
 			'updates'          => [ 'person', __( 'A person updates them from Dashboard › Updates, ideally after a backup. Updates fix many bugs and conflicts, so when something isn\'t working, suggest updating before looking further.', 'groundhogg' ) ],
 			'bounces'          => [ 'person', __( 'Checking bounces needs the PHP IMAP extension, which the person\'s host turns on.', 'groundhogg' ) ],
 			'licenses'         => [ 'either', __( 'Check them with groundhogg/check-license. A person renews or buys a license and gives you the key to activate with groundhogg/activate-license.', 'groundhogg' ), [ 'groundhogg/check-license', 'groundhogg/activate-license' ] ],

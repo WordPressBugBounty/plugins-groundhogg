@@ -6,7 +6,7 @@ Donate link: https://groundhogg.io/pricing/
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 4.12
+Stable tag: 4.13
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl.md
 
@@ -129,7 +129,7 @@ Here are the tools you can use to launch your funnel, grow your list, and scale 
 
 Groundhogg is an AI CRM: let ChatGPT, Claude, Gemini, Cursor and other AI agents work inside it, safely.
 
-* **Set up in a few clicks.** The AI agent tab in Tools installs the MCP Adapter plugin, creates an application password, and has setup steps for ChatGPT, Claude, Codex, Cursor, Gemini CLI, VS Code and custom connectors. _(WordPress 6.9 or later.)_
+* **Set up in a few clicks.** The AI page installs the MCP Adapter plugin, creates an application password, and has setup steps for ChatGPT, Claude, Codex, Cursor, Gemini CLI, VS Code and custom connectors. _(WordPress 6.9 or later.)_
 * **Build flows by asking for them.** Agents can build a flow with branches from scratch, activate it, and read and edit an existing one. Changes to a live flow are staged until they're published.
 * **Try before you publish.** Agents can simulate what a flow would do for a contact, with no side effects, before anything goes live.
 * **Contacts:** find, create, update and search contacts, read and add notes, and manage tags, owners, custom fields and saved searches.
@@ -282,7 +282,7 @@ Groundhogg will attempt (if licensed) to geolocate a contact (country, region, t
 == Frequently Asked Questions ==
 
 = Is Groundhogg an AI CRM? =
-Yes. AI agents like ChatGPT, Claude, Gemini and Cursor connect to Groundhogg through MCP from the AI agent tab in Tools, then build flows, write emails, schedule broadcasts and manage contacts for you. They can only do what the WordPress user they connect as is allowed to do.
+Yes. AI agents like ChatGPT, Claude, Gemini and Cursor connect to Groundhogg through MCP from the AI page, then build flows, write emails, schedule broadcasts and manage contacts for you. They can only do what the WordPress user they connect as is allowed to do.
 
 = Does Groundhogg need any additional marketing software like MailChimp? =
 No, Groundhogg is a completely standalone, lightweight CRM and marketing automation system designed to save you $1,000s while helping you generate more revenue.
@@ -334,29 +334,43 @@ You can report security bugs through the Patchstack Vulnerability Disclosure Pro
 
 == Changelog ==
 
-= 4.12 (2026-11-24) =
-* ADDED Tracking cookies follow consent plugins that support the WP Consent API, such as Complianz, when GDPR features are enabled. Tracking starts once the visitor allows the `marketing` category, and works on cached pages.
-* ADDED A Video block for emails: paste a YouTube, Vimeo, Wistia or Rumble link to show the video's thumbnail with a play button or progress bar, linked to the video.
-* ADDED Your AI assistant can find what to improve in your marketing and help troubleshoot problems, from the AI agent tab, Analyze with AI on the Reports page, and Troubleshoot with AI in the troubleshooter.
-* IMPROVED The troubleshooter lists Site Health's problems, checks cron in a single step with the cron job's live status, and searches the docs the same way the AI does.
-* TWEAKED The contact importer has a step-by-step look, with a drop zone for your CSV and a clearer screen for matching columns to contact fields.
-* TWEAKED A broadcast none of its contacts can receive is refused with the reason, instead of being created empty.
-* TWEAKED Mobile app tasks: completing one offers to add an outcome and a note, the summary comes from the first line, and someone who can edit others' tasks can assign one to another user.
-* FIXED Broadcasts stopped scheduling when a whole batch of contacts was skipped, for example as unmarketable, failing with "Unable to schedule events" or never finishing.
-* FIXED Contacts made unmarketable by another plugin said "Will receive marketing." under a red status. They now say another plugin or custom code made them unmarketable.
-* FIXED Imports could repeat or skip rows when a cell had line breaks, missed the first column of Excel "CSV UTF-8" files, and didn't report skipped rows. Large CSVs now upload on hosts with a low upload limit.
-* FIXED The page load that ran the 4.11 update showed `[redacted]` and refused exports and imports to everyone, and the update missed users given `view_contacts` directly instead of through their role.
-* FIXED An administrator without `view_contact_pii` couldn't give it back to themselves. Users who can edit users and manage options can now change it on a profile, though managing options alone doesn't give access to contact details.
-* FIXED When a user couldn't be created for a contact, the contact was linked to the first administrator, and LMS enroll actions enrolled that administrator. The action now fails with a message instead.
-* FIXED Mobile app fixes.
- * A task made from the Create menu can be assigned to a contact, new tasks show straight away, and a task with no contact no longer shows `#0`.
- * Line breaks in notes and tasks are kept on the desktop, and the "ago" on a note can be translated.
- * "Show older" on a contact's activity no longer repeats entries that happened in the same second.
- * The install prompt is no longer withheld on sites without a Site Icon, and a white labeled site's icon is its domain's first letter.
-* SECURITY A link or form on another site could make admin pages run an action, like deleting contacts, emails or flows, for a logged-in user. Actions now only run with a valid security token. Credit: Wordfence PRISM, via Wordfence.
-* SECURITY A crafted link to a campaign archive or form page let a logged-out visitor rename, create or delete campaigns, broadcasts and flow steps. These pages now only accept a single value from the link, and admin links that open a contact, flow or report only accept an ID. Credit: Yukou Tashiro, via Patchstack.
-* SECURITY A mobile app contact link could hide a REST route in the contact ID and send a request of its choosing, like creating an administrator. The app now only opens numeric contact IDs and refuses paths that could reach another route. Credit: Santh, via Patchstack.
-* SECURITY Changing the letter case of a REST route, like `/gh/v4/Contacts`, got round the `view_contact_pii` capability.
-* SECURITY Contacts and WordPress users are no longer linked by a matching email address alone.
+= 4.13 (2026-11-30) =
+* ADDED Email variations: an email can have other versions of itself, and each contact gets the one meant for them.
+ * A variation is for contacts who speak certain languages, match certain filters, or both. Flows, broadcasts and notifications keep sending the same email.
+ * Contact languages come from WPML, Polylang or TranslatePress, the page a form was filled in on, or the contact's own choice on the preferences page.
+ * Contacts get the closest language there is, like `fr_FR` for `fr_CA`, and the email's footer and the preferences pages are in that language too.
+ * The Variations panel shows what's left to translate in each version, and can translate one with AI, HTML blocks and video alt text included, keeping bold, links and other formatting.
+ * Opens, clicks and the browser view are tracked for the version that was sent, reports and segments include every version, and copying, exporting, importing or deleting an email takes its variations with it.
+* ADDED A/B testing for emails and broadcasts.
+ * Add a test version from an email's Variations panel, see how each version did and how sure the result is, then pick the winner, which everyone gets from then on.
+ * A broadcast can test on a sample of its audience first. Choose how big a sample, how long to wait, and clicks or opens, and the version that did best goes to everyone else.
+* ADDED Custom fonts for emails: upload font files in the email editor's settings, or add your theme's and the Font Library's from "Fonts on this site". They're served from your own site, so no recipient details go to a font service, and classic Outlook shows the fallback font.
+* ADDED AI features that run on the site's own AI provider key, from Settings › Connectors in WordPress 7.0.
+ * Image alt text in the email editor, and subject line and preview text ideas from what the email says.
+ * Contact summaries above a contact's tags: hot, warm or cold and why, interests and a next step.
+ * An off switch, a monthly request limit, a Usage tab, and a `use_ai` capability for administrators and marketers.
+* ADDED An AI page for everything AI, with the AI assistant connection from Tools and the AI features from Settings. Links to the old tabs redirect.
+* ADDED AI assistants can read a contact's history in one call and save a summary on the record, create and translate email variations, run A/B tests and pick the winner, set a contact's language, and add the site's fonts to emails.
+* TWEAKED Tags and campaigns are edited in a sidebar beside their tables, and the contact quick edit opens in the same sidebar everywhere.
+* TWEAKED The AI Agent action shows in the flow editor without Advanced Features, as a paid feature, except on white labeled sites.
+* TWEAKED Email fonts and video thumbnails are served from public folders in the plugin's uploads folder. The update copies existing thumbnails and keeps the old ones for emails already sent.
+* TWEAKED Site Health checks that the uploads folder really is private, warns when the server blocks email fonts and video thumbnails, and shows the nginx rules to use.
+* TWEAKED Read-only and disabled fields look that way in the admin themes.
+* FIXED Overlapping queue runs could add a finished event to the event history twice, doubling a broadcast's sent count. Sent counts now count contacts, and Remove duplicates in Tools › Misc clears the extra copies.
+* FIXED The flow editor said a flow had changed when a step had only saved its own run data, like a counter.
+* FIXED The locale segment filter didn't match `en_US` and broke outside the admin. Contacts without a language now count as the site's default language.
+* FIXED Plain text emails turned accented letters and other scripts into HTML entities.
+* FIXED A border set per side came out different in the sent email than in the editor.
+* FIXED Images, videos and buttons an AI assistant gave rounded corners came out square.
+* FIXED Tooltips could be clipped by their container or run wider than the screen.
+* FIXED Saving a campaign fired `groundhogg/admin/tags/edit` with the campaign's ID, and tag rows had `id="0"`.
+* FIXED Contact exports wrote "No" in fields a contact never had a value for, like Street Address 2, Birthday and the UTM fields, and put a thousands separator in large contact IDs.
+* FIXED Tools showed Export All Contacts or Import New List on a blank page to users who can't export or import contacts. A tab you can't open now shows the first tab you can.
+* FIXED PHP 8.4 deprecation notices, one per row, when importing or exporting contacts as CSV.
+* FIXED Messages like the user link notices and a broadcast's "no contacts can receive this" error couldn't be translated.
+* FIXED The Help page's documentation search tagged its links as coming from an AI assistant.
+* SECURITY Through the REST API, a user who could only view items like tags or emails could change or delete them. A request's query now only finds items, and each change is checked against the user's permissions.
+* SECURITY A contact query filtering by activity could inject SQL through the activity type.
+* SECURITY Admin pages ran internal helpers from a link without a security token, like `?action=import_funnel`, which created an empty flow.
 
 Older versions are in the full changelog on [groundhogg.io](https://groundhogg.io/changelog/).

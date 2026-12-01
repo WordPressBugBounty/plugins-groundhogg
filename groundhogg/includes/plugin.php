@@ -361,6 +361,9 @@ class Plugin {
 		\Groundhogg_Email_Services::init();
 
 		new Plugin_Compatibility();
+		new Multilingual();
+		new Email_Variations();
+		new Email_Strings();
 		new License_Manager();
 		new Background_Tasks();
 		new Big_File_Uploader();
@@ -370,7 +373,9 @@ class Plugin {
 		new My_Day();
 		new Notifications\Actions();
 		new Abilities();
+		new Email_Fonts();
 		Mcp\Connection::init();
+		AI\AI::init();
 		$this->site_health = new Site_Health();
 	}
 

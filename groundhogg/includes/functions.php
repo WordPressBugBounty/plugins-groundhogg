@@ -938,6 +938,23 @@ function get_request_query( $default = [], $force = [], $accepted_keys = [] ) {
 }
 
 /**
+ * Makes a query that came from a request safe to give to DB::query(), which updates or deletes the matching
+ * rows instead of reading them when the query asks it to.
+ *
+ * @param array|string $query the query from the request, a query string is parsed first as DB::query() would
+ *
+ * @return array the query without the vars that choose the operation or carry the data to write
+ */
+function read_only_query( $query ) {
+
+	$query = wp_parse_args( $query );
+
+	unset( $query['operation'], $query['data'] );
+
+	return $query;
+}
+
+/**
  * Ensures an array
  *
  * @param $array
@@ -2409,7 +2426,7 @@ function get_csv_delimiter( $file_path ) {
 	$delimiter  = $delimiters[0];
 
 	foreach ( $delimiters as $d ) {
-		$data_1 = fgetcsv( $handle, 4096, $d );
+		$data_1 = fgetcsv( $handle, 4096, $d, '"', '\\' );
 
 		// an empty file
 		if ( ! is_array( $data_1 ) ) {
@@ -2450,7 +2467,7 @@ function count_csv_rows( $file_path ) {
 
 	// Count records, not lines: a quoted cell can hold line breaks
 	while ( ! $file->eof() ) {
-		if ( ! is_blank_csv_row( $file->fgetcsv( $delimiter ) ) ) {
+		if ( ! is_blank_csv_row( $file->fgetcsv( $delimiter, '"', '\\' ) ) ) {
 			$rows ++;
 		}
 	}
@@ -2520,7 +2537,7 @@ function get_items_from_csv( string $file_path = '', int $rows = 0, int $offset 
 	$file = new \SplFileObject( $file_path, 'r' );
 
 	// Headers are always the first row
-	$header       = clean_csv_headers( $file->fgetcsv( $delimiter ) );
+	$header       = clean_csv_headers( $file->fgetcsv( $delimiter, '"', '\\' ) );
 	$header_count = count( $header );
 
 	if ( ! $header_count ) {
@@ -2534,14 +2551,14 @@ function get_items_from_csv( string $file_path = '', int $rows = 0, int $offset 
 
 	// Advance the file pointer a record at a time, a quoted cell can hold line breaks
 	while ( ! $file->eof() && $offset > 0 ) {
-		if ( ! is_blank_csv_row( $file->fgetcsv( $delimiter ) ) ) {
+		if ( ! is_blank_csv_row( $file->fgetcsv( $delimiter, '"', '\\' ) ) ) {
 			$offset --;
 		}
 	}
 
 	while ( ! $file->eof() && count( $data ) < $rows ) {
 
-		$row = $file->fgetcsv( $delimiter );
+		$row = $file->fgetcsv( $delimiter, '"', '\\' );
 
 		if ( is_blank_csv_row( $row ) ) {
 			continue;
@@ -2769,8 +2786,13 @@ function export_field( $contact, $field = '' ) {
 
 			if ( $custom_field ) {
 				$return = display_custom_field( $custom_field, $contact, false );
+			} else if ( key_exists( $field, db()->contacts->get_columns() ) ) {
+				$value  = $contact->$field;
+				// numbers are exported as they are, display_var() would add a thousands separator to an ID
+				$return = is_int( $value ) || is_float( $value ) ? (string) $value : display_var( $value );
 			} else {
-				$return = display_var( $contact->$field );
+				// Read meta with get_meta(), a missing key is '' there but false as a property, which displays as "No"
+				$return = display_var( $contact->get_meta( $field ) );
 			}
 
 			break;
@@ -7504,6 +7526,9 @@ function enqueue_email_block_editor_assets( $extra = [] ) {
 		'footer'        => get_email_editor_footer(),
 		'colorPalette'  => get_option( 'gh_email_editor_color_palette', [] ),
 		'globalFonts'   => get_option( 'gh_email_editor_global_fonts', [] ),
+		'customFonts'   => Email_Fonts::get(),
+		'canManageFonts' => current_user_can( 'manage_options' ),
+		'siteFonts'     => current_user_can( 'manage_options' ) ? Email_Fonts::site_fonts_for_editor() : [],
 		'globalSocials' => get_option( 'gh_email_editor_global_social_accounts', [] ),
 		'blockDefaults' => $block_defaults,
 		'imageSizes'    => array_values( get_intermediate_image_sizes() ),
@@ -9234,12 +9259,14 @@ function get_json_regex() {
  * @param      $string
  * @param bool $clean_up
  * @param bool $tidy_up
+ * @param bool $decode   whether the text comes back as UTF-8 characters, like é rather than &eacute;. &lt; and &gt;
+ *                       stay as they are either way, so text can't become a tag. False for the entities as they are.
  *
  * @return string
  *
  * @credit https://gist.github.com/gaffling/94eca5d545b1781a2ea34324b1cf7a6c
  */
-function html2markdown( $string, $clean_up = true, $tidy_up = true ) {
+function html2markdown( $string, $clean_up = true, $tidy_up = true, $decode = true ) {
 
 	if ( empty( $string ) ) {
 		return '';
@@ -9252,7 +9279,11 @@ function html2markdown( $string, $clean_up = true, $tidy_up = true ) {
 		// CORRECT THE HTML - or use https://www.barattalo.it/html-fixer/
 		$dom = new \DOMDocument(); // FIX ENCODING https://stackoverflow.com/a/8218649
 
-		if ( function_exists( 'iconv' ) ) {
+		// DOMDocument reads HTML as ISO-8859-1, so every character outside ASCII goes in as a numeric entity, which it
+		// reads as that character whatever the script, emoji included. Only encoded, nothing is decoded before it's read.
+		if ( function_exists( 'mb_encode_numericentity' ) ) {
+			$markdown = mb_encode_numericentity( $markdown, [ 0x80, 0x10FFFF, 0, 0x1FFFFF ], 'UTF-8' );
+		} else if ( function_exists( 'iconv' ) ) {
 			$decoded = htmlspecialchars_decode( iconv( 'UTF-8', 'ISO-8859-1', htmlentities( $markdown, ENT_COMPAT, 'UTF-8' ) ), ENT_QUOTES );
 			if ( ! empty( $decoded ) ) {
 				$markdown = $decoded;
@@ -9418,7 +9449,28 @@ function html2markdown( $string, $clean_up = true, $tidy_up = true ) {
 		}
 	}
 
+	if ( $decode ) {
+		$markdown = decode_entities_but_markup( $markdown );
+	}
+
 	return trim( $markdown );
+}
+
+/**
+ * Text with its HTML entities as UTF-8 characters, once, except &lt; and &gt;: those stay, so text like "<b>" doesn't
+ * become a tag when the plain text is stripped of tags later
+ *
+ * @param string $text
+ *
+ * @return string
+ */
+function decode_entities_but_markup( string $text ): string {
+
+	// every way of writing < and >, kept as &lt; and &gt;
+	$text = preg_replace( [ '/&(lt|#0*60|#x0*3c);/i', '/&(gt|#0*62|#x0*3e);/i' ], [ "\x01lt\x01", "\x01gt\x01" ], $text );
+	$text = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+	return str_replace( [ "\x01lt\x01", "\x01gt\x01" ], [ '&lt;', '&gt;' ], $text );
 }
 
 /**

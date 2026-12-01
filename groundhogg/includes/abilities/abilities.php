@@ -14,6 +14,8 @@ use Groundhogg\Abilities\Contacts\Add_Custom_Field;
 use Groundhogg\Abilities\Contacts\Bulk_Update_Contacts;
 use Groundhogg\Abilities\Contacts\Create_Contact;
 use Groundhogg\Abilities\Contacts\Get_Contact;
+use Groundhogg\Abilities\Contacts\Get_Contact_History;
+use Groundhogg\Abilities\Contacts\Save_Contact_Summary;
 use Groundhogg\Abilities\Contacts\Import_Contacts;
 use Groundhogg\Abilities\Contacts\List_Contact_Notes;
 use Groundhogg\Abilities\Contacts\List_Custom_Fields;
@@ -46,10 +48,19 @@ use Groundhogg\Abilities\Funnels\Live_Simulate_Flow;
 use Groundhogg\Abilities\Funnels\Publish_Flow_Changes;
 use Groundhogg\Abilities\Funnels\Simulate_Flow;
 use Groundhogg\Abilities\Emails\Create_Email_Template;
+use Groundhogg\Abilities\Emails\Create_Email_Variation;
+use Groundhogg\Abilities\Emails\Delete_Email_Variation;
 use Groundhogg\Abilities\Emails\Edit_Email;
+use Groundhogg\Abilities\Emails\Declare_Email_Winner;
+use Groundhogg\Abilities\Emails\Get_Email_Strings;
+use Groundhogg\Abilities\Emails\Get_Email_Variation_Report;
+use Groundhogg\Abilities\Emails\Set_Email_Strings;
+use Groundhogg\Abilities\Emails\Resolve_Email_Variation;
+use Groundhogg\Abilities\Emails\Update_Email_Variation;
 use Groundhogg\Abilities\Emails\Get_Email_Template;
 use Groundhogg\Abilities\Emails\List_Email_Templates;
 use Groundhogg\Abilities\Emails\List_Replacement_Codes;
+use Groundhogg\Abilities\Emails\Add_Site_Font;
 use Groundhogg\Abilities\Emails\Delete_Sender_Profile;
 use Groundhogg\Abilities\Emails\List_Sender_Profiles;
 use Groundhogg\Abilities\Emails\Save_Sender_Profile;
@@ -410,6 +421,8 @@ class Abilities {
 
 		$abilities = array_merge( [
 			Get_Contact::class,
+			Get_Contact_History::class,
+			Save_Contact_Summary::class,
 			Create_Contact::class,
 			Update_Contact::class,
 			Update_Contacts::class,
@@ -434,9 +447,18 @@ class Abilities {
 			List_Sender_Profiles::class,
 			Save_Sender_Profile::class,
 			Delete_Sender_Profile::class,
+			Add_Site_Font::class,
 			Create_Email_Template::class,
 			Update_Email_Template::class,
 			Edit_Email::class,
+			Create_Email_Variation::class,
+			Update_Email_Variation::class,
+			Delete_Email_Variation::class,
+			Resolve_Email_Variation::class,
+			Get_Email_Strings::class,
+			Set_Email_Strings::class,
+			Get_Email_Variation_Report::class,
+			Declare_Email_Winner::class,
 			List_Replacement_Codes::class,
 			Send_Composed_Email::class,
 			Send_Email_Template::class,

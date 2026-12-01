@@ -674,16 +674,26 @@ class Contact_Query extends Table_Query {
 	 */
 	public static function filter_locale( $filter, Where $where, Contact_Query $query ) {
 
+		// Contacts without a locale speak the site's default language
+		$default = Multilingual::get_default_locale();
+
 		$filter = wp_parse_args( $filter, [
-			'locales' => [ get_locale() ]
+			'locales' => [ $default ]
 		] );
 
-		$alias   = $where->query->joinMeta( 'locale' );
-		$default = get_locale();
-		$col     = "COALESCE($alias.meta_value,'$default')";
+		// sanitize_locale() only lets through letters, numbers and underscores, so $default is safe in SQL
+		$alias = $where->query->joinMeta( 'locale' );
+		$col   = "COALESCE(NULLIF($alias.meta_value,''),'$default')";
 		$query->add_safe_column( $col );
 
-		$locales = array_intersect( maybe_explode( $filter['locales'] ), array_keys( wp_get_available_translations() ) );
+		// Not limited to wp_get_available_translations(): it leaves out en_US, only loads in the admin and can make a remote request
+		$locales = array_values( array_filter( array_map( [ Multilingual::class, 'sanitize_locale' ], maybe_explode( $filter['locales'] ) ) ) );
+
+		if ( empty( $locales ) ) {
+			$where->addCondition( '1=0' ); // short circuit false
+
+			return;
+		}
 
 		$where->in( $col, $locales );
 	}
@@ -870,8 +880,9 @@ class Contact_Query extends Table_Query {
 				$eventQuery->where()->equals( 'step_id', $step_id );
 			}
 
+			// An email's variations were sent as it
 			if ( $email_id ) {
-				$eventQuery->where()->equals( 'email_id', $email_id );
+				$eventQuery->where()->in( 'email_id', Email_Variations::get_family_ids( $email_id ) );
 			}
 
 			$where->in( 'ID', $eventQuery );
@@ -897,7 +908,7 @@ class Contact_Query extends Table_Query {
 		}
 
 		if ( $email_id ) {
-			$where->equals( "$table.email_id", $email_id );
+			$where->in( "$table.email_id", Email_Variations::get_family_ids( $email_id ) );
 		}
 
 		$where->query->setGroupby( 'ID' );
@@ -1008,7 +1019,7 @@ class Contact_Query extends Table_Query {
 		}
 
 		if ( $email_id ) {
-			$eventQuery->where->equals( 'email_id', $email_id );
+			$eventQuery->where->in( 'email_id', Email_Variations::get_family_ids( $email_id ) );
 		} else {
 			$eventQuery->where->notEquals( 'email_id', 0 );
 		}
@@ -1063,7 +1074,7 @@ class Contact_Query extends Table_Query {
 		}
 
 		if ( $email_id ) {
-			$activityQuery->where->equals( 'email_id', $email_id );
+			$activityQuery->where->in( 'email_id', Email_Variations::get_family_ids( $email_id ) );
 		}
 
 		if ( $step_id ) {
@@ -1132,7 +1143,7 @@ class Contact_Query extends Table_Query {
 		}
 
 		if ( $email_id ) {
-			$activityQuery->where->equals( 'email_id', $email_id );
+			$activityQuery->where->in( 'email_id', Email_Variations::get_family_ids( $email_id ) );
 		}
 
 		if ( $step_id ) {
@@ -1370,7 +1381,7 @@ class Contact_Query extends Table_Query {
 		}
 
 		if ( ! empty( $email_ids ) ) {
-			$activityQuery->where->in( 'email_id', $email_ids );
+			$activityQuery->where->in( 'email_id', Email_Variations::get_family_ids( $email_ids ) );
 		}
 
 		if ( ! empty( $step_ids ) ) {
@@ -2112,9 +2123,9 @@ class Contact_Query extends Table_Query {
 					}
 
 					$activity_query = wp_parse_args( $value, [
-						'exclude'    => false,
-						'type'       => 'activity_type',
-						'date_range' => 'between'
+						'exclude'       => false,
+						'activity_type' => '',
+						'date_range'    => 'between'
 					] );
 
 					$activity_query = swap_array_keys( $activity_query, [
@@ -2128,7 +2139,7 @@ class Contact_Query extends Table_Query {
 
 					$eventWhere = $activity_query['exclude'] ? $where->subWhere( 'AND', true ) : $where;
 
-					$alias = $eventWhere->query->joinActivity( $activity_query['type'] );
+					$alias = $eventWhere->query->joinActivity( $activity_query['activity_type'] );
 
 					if ( isset( $activity_query['funnel_id'] ) ) {
 						$eventWhere->equals( "$alias.funnel_id", $activity_query['funnel_id'] );
@@ -2279,7 +2290,20 @@ class Contact_Query extends Table_Query {
 	 */
 	public function joinActivity( $activity_type = '' ) {
 
-		$activity_table_alias = 'activity_' . $activity_type;
+		// Anything other than a plain value (like an array from the request) can't be an activity type
+		$activity_type = is_scalar( $activity_type ) ? (string) $activity_type : '';
+
+		// The alias goes into the SQL as is, so it can only use safe characters.
+		// Types that aren't safe as they are get a hashed alias instead. Safe types that look like a hash
+		// are hashed as well, so two different types never share an alias, and with it a join.
+		$alias_suffix = $activity_type;
+
+		// Lowercase only, as aliases can be case-insensitive. The D modifier stops $ from allowing a trailing newline.
+		if ( ! preg_match( '/^[a-z0-9_]{0,50}$/D', $alias_suffix ) || preg_match( '/^[a-f0-9]{32}$/D', $alias_suffix ) ) {
+			$alias_suffix = md5( $activity_type );
+		}
+
+		$activity_table_alias = 'activity_' . $alias_suffix;
 
 		// only join once per key
 		if ( key_exists( $activity_table_alias, $this->joins ) ) {

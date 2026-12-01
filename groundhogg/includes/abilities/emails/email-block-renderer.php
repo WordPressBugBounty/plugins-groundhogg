@@ -3,6 +3,7 @@
 namespace Groundhogg\Abilities\Emails;
 
 use Groundhogg\Email;
+use Groundhogg\Email_Fonts;
 use Groundhogg\Email_Video_Thumbnail;
 use WP_Error;
 use WP_HTML_Processor;
@@ -42,12 +43,12 @@ class Email_Block_Renderer {
 	/**
 	 * Props that aren't kept in the block's comment, see blockCommentProps() in the editor
 	 */
+	const NOT_IN_COMMENT = [ 'advancedStyle', 'type', 'id', 'hide_on_mobile', 'hide_on_desktop', 'hide_in_plain', 'hide_in_browser' ];
+
 	/**
 	 * What a video block shows before it has a video, like videoDefaults in the editor
 	 */
 	const VIDEO_PLACEHOLDER = 'https://placehold.co/600x338/png?text=Video';
-
-	const NOT_IN_COMMENT = [ 'advancedStyle', 'type', 'id', 'hide_on_mobile', 'hide_on_desktop', 'hide_in_plain', 'hide_in_browser' ];
 
 	/**
 	 * Visibility props, which are classes on the block's <td>
@@ -489,6 +490,26 @@ class Email_Block_Renderer {
 
 		$lines[] = '- Global fonts, for `use`: ' . implode( ', ', $fonts ) . '.';
 
+		$uploaded = array_map( function ( $font ) {
+			return sprintf( '"%s" (falls back to %s)', $font['name'], $font['fallback'] );
+		}, Email_Fonts::get() );
+
+		if ( ! empty( $uploaded ) ) {
+			$lines[] = '- Uploaded fonts, also usable as `fontFamily` by name: ' . implode( ', ', $uploaded ) . '. They show in Apple Mail and some other apps; Gmail and Outlook show the fallback.';
+		}
+
+		$on_site = array_map( function ( $font ) {
+			$files = array_map( function ( $file ) {
+				return ( $file['weight'] === Email_Fonts::VARIABLE ? 'all weights' : $file['weight'] ) . ( $file['style'] === 'italic' ? ' italic' : '' );
+			}, $font['files'] );
+
+			return sprintf( '"%s" (%s)', $font['name'], implode( ', ', $files ) );
+		}, current_user_can( 'manage_options' ) && current_user_can( 'edit_emails' ) ? Email_Fonts::site_fonts() : [] ); // the ones add-site-font can add
+
+		if ( ! empty( $on_site ) ) {
+			$lines[] = '- Fonts the site\'s theme or Font Library has, which emails can\'t use until `add-site-font` adds them: ' . implode( ', ', $on_site ) . '. Add one when it suits the email, like the site\'s own heading font, then use it by name.';
+		}
+
 		$lines[] = empty( $site['socials'] )
 			? '- No social accounts are set up, so a `social` block needs `use: "custom"` and its own `socials`.'
 			: sprintf( '- %d social accounts are set up, which a `social` block shows by default.', count( $site['socials'] ) );
@@ -619,7 +640,7 @@ class Email_Block_Renderer {
 	 *
 	 * @return string|null null for a block that has none
 	 */
-	protected function block_plain_text( array $block ) {
+	public function block_plain_text( array $block ) {
 
 		$props = array_merge( $this->defaults( $block['type'] ), $block );
 		$type  = $this->types()[ $block['type'] ] ?? null;
@@ -797,6 +818,17 @@ class Email_Block_Renderer {
 		$block = array_merge( [ 'type' => $type, 'id' => $id ], $props );
 
 		$block['advancedStyle'] = $this->normalize_advanced_style( $this->resolve_tokens( (array) ( $spec['advancedStyle'] ?? [] ) ) );
+
+		// an image, video or button's own border, where a number like {"borderRadius": 8} means every side too. Sides
+		// given as an object, like the site's block defaults, are kept as they are, like the editor does: their
+		// "linked" counts as set there, so it writes border-radius: 0px.
+		if ( isset( $block['borderStyle'] ) && is_array( $block['borderStyle'] ) ) {
+			foreach ( [ 'borderWidth', 'borderRadius' ] as $key ) {
+				if ( isset( $block['borderStyle'][ $key ] ) && ! is_array( $block['borderStyle'][ $key ] ) ) {
+					$block['borderStyle'][ $key ] = self::four_sides( $block['borderStyle'][ $key ] );
+				}
+			}
+		}
 
 		foreach ( array_keys( self::VISIBILITY ) as $flag ) {
 			if ( ! empty( $spec[ $flag ] ) ) {

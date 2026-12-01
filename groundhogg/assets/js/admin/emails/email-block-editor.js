@@ -98,6 +98,9 @@
   let {
     colorPalette = [],
     globalFonts = [],
+    customFonts = [],
+    canManageFonts = false,
+    siteFonts = [],
     globalSocials = [],
     blockDefaults = {},
     imageSizes = [],
@@ -120,7 +123,8 @@
     'bolder',
   ]
 
-  let fonts = [
+  // The editor's own fonts, see Email_Block_Style::FONTS. Uploaded fonts (CustomFonts) are added to these in fonts.
+  const builtInFonts = [
     'Arial, sans-serif',
     'Arial Black, Arial, sans-serif',
     'Arial Narrow, Arial, sans-serif',
@@ -155,10 +159,260 @@
     return fontParts[0].trim().toLowerCase().replaceAll(' ', '-')
   }
 
-  const fontLookupObject = fonts.reduce((fontLookUp, font) => {
-    fontLookUp[fontId(font)] = font
-    return fontLookUp
-  }, {})
+  /**
+   * Fonts uploaded to the site's fonts folder, see Email_Fonts. Saved with the options API like the other editor
+   * settings, but right away, because the email previews and sent emails need them saved.
+   */
+  const CustomFonts = {
+    fonts: Array.isArray(customFonts) ? customFonts : [],
+
+    // A variable font file has all of them
+    weights: ['variable', '100', '200', '300', '400', '500', '600', '700', '800', '900'],
+
+    formats: {
+      woff2: 'woff2',
+      woff : 'woff',
+      ttf  : 'truetype',
+      otf  : 'opentype',
+    },
+
+    // Same as Email_Fonts::sanitize_name(): each word has to be a CSS identifier, so "Exo 2" becomes "Exo-2"
+    cleanName: name => {
+      name = name.replace(/[^\p{L}\p{N} \-]/gu, '').replace(/\s+/g, ' ').trim()
+      name = name.replace(/(^| )-+(?= |$)/g, ' ').replace(/ +/g, ' ').trim()
+      name = name.replace(/ (?=-*\p{N})/gu, '-')
+
+      if (/^-*\p{N}/u.test(name)) {
+        name = `Font-${ name.replace(/^-+/, '') }`
+      }
+
+      return name.substring(0, 60)
+    },
+
+    stack: font => `${ font.name }, ${ font.fallback }`,
+
+    stacks () {
+      return this.fonts.filter(font => font.name).map(font => this.stack(font))
+    },
+
+    get (id) {
+      return this.fonts.find(font => font.id === id)
+    },
+
+    // Whether a name is free, not a built-in font or another uploaded font
+    nameIsFree (name, id = null) {
+      let newId = fontId(name)
+      return newId && !builtInFonts.some(font => fontId(font) === newId) &&
+        !this.fonts.some(font => font.id !== id && fontId(font.name) === newId)
+    },
+
+    add (name, fallback = 'Helvetica, Arial, sans-serif') {
+      let font = {
+        id   : fontId(name),
+        name,
+        fallback,
+        files: [],
+      }
+
+      this.fonts.push(font)
+
+      return font
+    },
+
+    // What was deleted here since the last save, so saving can keep fonts and files added elsewhere, see
+    // Email_Fonts::save_from_editor()
+    deletedFonts: new Set(),
+    deletedFiles: new Set(),
+
+    rename (id, name) {
+      let font = this.get(id)
+      font.name = name
+      font.id = fontId(name)
+
+      if (font.id !== id) {
+        this.deletedFonts.add(id)
+      }
+
+      return font
+    },
+
+    delete (id) {
+      let font = this.get(id)
+
+      if (font) {
+        this.deletedFonts.add(id)
+        font.files.forEach(file => this.deletedFiles.add(file.file))
+      }
+
+      this.fonts = this.fonts.filter(font => font.id !== id)
+    },
+
+    /**
+     * Remove a font's files that match, like ones replaced by an upload
+     *
+     * @param font
+     * @param remove {function} given a file, whether to remove it
+     */
+    removeFiles (font, remove) {
+      font.files = font.files.filter(file => {
+        if (remove(file)) {
+          this.deletedFiles.add(file.file)
+          return false
+        }
+
+        return true
+      })
+    },
+
+    /**
+     * Upload a font file
+     *
+     * @param file {File}
+     * @return {Promise<{file, url, name, weight, style}>}
+     */
+    async upload (file) {
+      let fd = new FormData()
+      fd.append('file', file, file.name)
+
+      let response = await Groundhogg.api.postFormData(`${ EmailsStore.route }/fonts`, fd)
+
+      if (!response.item) {
+        throw new Error(response.message || __('The font could not be uploaded.', 'groundhogg'))
+      }
+
+      return response.item
+    },
+
+    async save () {
+      let response = await Groundhogg.api.patch(`${ EmailsStore.route }/fonts`, {
+        fonts        : this.fonts.map(({ name, fallback, files }) => ( {
+          name,
+          fallback,
+          files: files.map(({ file, weight, style }) => ( { file, weight, style } )),
+        } )),
+        deleted_fonts: [...this.deletedFonts],
+        deleted_files: [...this.deletedFiles],
+      })
+
+      let saved = response?.items
+
+      if (Array.isArray(saved)) {
+
+        this.deletedFonts.clear()
+        this.deletedFiles.clear()
+
+        // Update the fonts and files in place rather than replacing them. Morphing keeps the controls' elements, so
+        // their change handlers still hold the objects they were made with, and edits to replaced copies would be lost.
+        // The saved list may have fonts added elsewhere, which are new objects.
+        let current = this.fonts
+
+        this.fonts = saved.map(font => {
+          let existing = current.find(f => f.id === font.id) ?? {}
+
+          let files = font.files.map(file => {
+            let existingFile = existing.files?.find(f => f.file === file.file) ?? {}
+            return Object.assign(existingFile, file)
+          })
+
+          return Object.assign(existing, font, { files })
+        })
+
+        // one of the site's fonts may have been added elsewhere
+        this.siteFonts = this.siteFonts.filter(siteFont => !this.get(siteFont.id))
+      }
+
+      rebuildFonts()
+    },
+
+    // Fonts the site has already, like the theme's, that can be added without uploading them, see Email_Fonts::site_fonts()
+    siteFonts: Array.isArray(siteFonts) ? siteFonts : [],
+
+    /**
+     * Add one of the site's fonts, which copies its files to the fonts folder and saves it
+     *
+     * @param id {string}
+     * @return {Promise<void>}
+     */
+    async addSiteFont (id) {
+      let response = await Groundhogg.api.post(`${ EmailsStore.route }/fonts/site`, { id })
+
+      if (!response.item) {
+        throw new Error(response.message || __('The font could not be added.', 'groundhogg'))
+      }
+
+      this.fonts.push(response.item)
+      this.siteFonts = this.siteFonts.filter(font => font.id !== id)
+
+      rebuildFonts()
+    },
+
+    // The @font-face rules, like Email_Fonts::font_face_css(), of the uploaded fonts or the ones given
+    faceCSS (fonts = this.fonts) {
+      return fonts.map(font => font.files.map(file => {
+        let ext = ( file.file ?? file.url.split(/[?#]/)[0] ).split('.').pop().toLowerCase()
+        let format = this.formats[ext] ?? 'woff2'
+        let weight = file.weight === 'variable' ? '100 900' : file.weight
+        return `@font-face { font-family: '${ font.name }'; src: url('${ file.url }') format('${ format }'); font-weight: ${ weight }; font-style: ${ file.style }; font-display: swap; }`
+      }).join('\n')).join('\n')
+    },
+  }
+
+  let fontLookupObject = {}
+  let subFonts = []
+  let subFontsWithSpaces = []
+  const fontFamilies = {}
+  let fonts = []
+
+  const fontName = font => font.split(',')[0]
+
+  /**
+   * Make the font list from the built-in fonts and the uploaded ones, and load the uploaded ones into the page
+   */
+  const rebuildFonts = () => {
+
+    fonts = [...builtInFonts, ...CustomFonts.stacks()]
+
+    // A built-in font wins when they share a family, like Email_Block_Style::normalize_font()
+    fontLookupObject = fonts.reduce((fontLookUp, font) => {
+      if (!fontLookUp[fontId(font)]) {
+        fontLookUp[fontId(font)] = font
+      }
+      return fontLookUp
+    }, {})
+
+    subFonts = fonts.reduce((fonts, font) => {
+        let subFonts = font.split(',').map(f => f.trim())
+        subFonts.forEach(f => {
+          if (!fonts.includes(f)) {
+            fonts.push(f)
+          }
+        })
+
+        return fonts
+      },
+      [])
+
+    subFontsWithSpaces = subFonts.filter(font => font.includes(' '))
+
+    Object.keys(fontFamilies).forEach(font => delete fontFamilies[font])
+
+    Object.values(fontLookupObject).sort((a, b) => fontName(a).localeCompare(fontName(b))).forEach(font => {
+      fontFamilies[font] = fontName(font)
+    })
+
+    let style = document.getElementById('gh-email-custom-fonts')
+
+    if (!style) {
+      style = document.createElement('style')
+      style.id = 'gh-email-custom-fonts'
+      document.head.append(style)
+    }
+
+    // The site's fonts too, so they show in their own font where they're offered
+    style.innerHTML = CustomFonts.faceCSS([...CustomFonts.fonts, ...CustomFonts.siteFonts])
+  }
+
+  rebuildFonts()
 
   const normalizeFont = ( font ) => {
     let fontStack = removeQuotes(font).split(',').map(f => f.trim())
@@ -173,31 +427,9 @@
     return 'Arial, sans-serif'
   }
 
-  const subFonts = fonts.reduce((fonts, font) => {
-      let subFonts = font.split(',').map(f => f.trim())
-      subFonts.forEach(f => {
-        if (!fonts.includes(f)) {
-          fonts.push(f)
-        }
-      })
-
-      return fonts
-    },
-    [])
-
-  const subFontsWithSpaces = subFonts.filter(font => font.includes(' '))
-
   const removeFontQuotesFromCommentData = data => data.replaceAll(new RegExp(`["'](${ subFontsWithSpaces.join('|') })["']`,
       'g'),
     '$1')
-
-  const fontFamilies = {}
-
-  const fontName = font => font.split(',')[0]
-
-  fonts.sort((a, b) => fontName(a).localeCompare(fontName(b))).forEach(font => {
-    fontFamilies[font] = fontName(font)
-  })
 
   function onlyUnique (value, index, array) {
     return array.indexOf(value) === index
@@ -1623,6 +1855,76 @@
       ])
   }
 
+  /**
+   * A sparkle next to one line of the email, like its subject: the site's AI suggests a few from what the email says,
+   * and the one picked replaces the line. See Groundhogg\AI\Jobs\Email_Ideas.
+   *
+   * @param {Object} props
+   * @param {string} props.job     the job's name
+   * @param {string} props.field   the email data it changes, like subject
+   * @param {string} props.inputId the id of the line's input
+   * @param {string} props.label
+   * @param {string} props.working the label while it works
+   * @return {HTMLElement|null}
+   */
+  const EmailIdeas = ({
+    job,
+    field,
+    inputId,
+    label,
+    working,
+  }) => {
+
+    if (!Groundhogg.ai.has || !Groundhogg.ai.has(job)) {
+      return null
+    }
+
+    const use = idea => {
+      setEmailData({
+        [field]: idea,
+      })
+
+      // the subject has a field with this id in both editors, only one is on the page
+      document.querySelectorAll(`#${ inputId }`).forEach(input => input.value = idea)
+    }
+
+    return Groundhogg.ai.AiButton({
+      id       : `${ inputId }-ideas`,
+      job,
+      label,
+      working,
+      showLabel: false,
+      className: 'gh-button secondary text icon small',
+      // the email as it is when clicked, saved or not
+      input    : () => ( {
+        content: getEmailData().plain_text || ( isHTMLEditor() ? '' : renderBlocksPlainText(getBlocks()) ),
+        subject: getEmailData().subject || '',
+        preview: getEmailData().pre_header || '',
+      } ),
+      onDone   : ({ ideas = [] }, button) => moreMenu(button, ideas.map((idea, i) => ( {
+        key     : i,
+        text    : escHTML(idea),
+        onSelect: () => use(idea),
+      } ))),
+    })
+  }
+
+  const SubjectLineIdeas = () => EmailIdeas({
+    job    : 'subject-lines',
+    field  : 'subject',
+    inputId: 'subject-line',
+    label  : __('Subject line ideas', 'groundhogg'),
+    working: __('Thinking of subject lines', 'groundhogg'),
+  })
+
+  const PreviewTextIdeas = () => EmailIdeas({
+    job    : 'preview-text',
+    field  : 'pre_header',
+    inputId: 'preview-text',
+    label  : __('Preview text ideas', 'groundhogg'),
+    working: __('Thinking of preview text', 'groundhogg'),
+  })
+
   const ImageControls = ({
     id = '',
     maxWidth = 0,
@@ -1704,6 +2006,22 @@
               alt: e.target.value,
             })
           },
+        })) : null,
+      // the site's own AI writes it, see Groundhogg\AI\Jobs\Alt_Text
+      supports.alt && src && Groundhogg.ai.has && Groundhogg.ai.has('alt-text') ? Div({
+          className: 'gh-ai-alt-text',
+        },
+        Groundhogg.ai.AiButton({
+          id     : `${ id }-alt-ai`,
+          job    : 'alt-text',
+          label  : __('Write alt text', 'groundhogg'),
+          // the image as it is when clicked: the controls are morphed when the image changes, which keeps this
+          // button, and the src it was made with, from the first time they were drawn
+          input  : () => ( {
+            src    : document.getElementById(`${ id }-src`)?.value || src,
+            context: getEmailData().subject || '',
+          } ),
+          onDone : ({ alt }) => onChange({ alt }),
         })) : null,
     ])
   }
@@ -4688,6 +5006,399 @@
 
   }
 
+  // what the Variations panel shows, fetched the first time it's drawn, see Email_Variations::editor_data()
+  const VariationsState = Groundhogg.createState({
+    loaded : false,
+    loading: false,
+    data   : null,
+    error  : '',
+    locale : '',
+    adding : false,
+  })
+
+  const variationsRoute = () => `${ EmailsStore.route }/${ getEmail().ID }/variations`
+
+  const fetchVariations = () => {
+
+    VariationsState.set({ loading: true })
+
+    return get(variationsRoute()).then(data => VariationsState.set({
+      loaded : true,
+      loading: false,
+      data,
+      error  : '',
+    })).catch(err => VariationsState.set({
+      loaded : true,
+      loading: false,
+      error  : err.message,
+    }))
+  }
+
+  /**
+   * The language names of a variation's audience, or that it's for other contacts
+   *
+   * @param {Object} variation
+   * @return {string}
+   */
+  const variationAudienceLabel = (variation) => {
+
+    if (variation.kind === 'test') {
+      // translators: %d: a percentage of the contacts in the test
+      return sprintf(__('A/B test version, %d%% of the test', 'groundhogg'), variation.weight)
+    }
+
+    const { locales = [], include_filters = [], exclude_filters = [] } = variation.audience || {}
+    const names = variation.languages || locales
+
+    if (!names.length) {
+      return __('Contacts that match its filters', 'groundhogg')
+    }
+
+    if (include_filters.length || exclude_filters.length) {
+      // translators: %s: a list of languages, like fr_FR, de_DE
+      return sprintf(__('%s, matching its filters', 'groundhogg'), names.join(', '))
+    }
+
+    return names.join(', ')
+  }
+
+  // The blocks of a variation in another language that its strings don't cover, like global blocks, to check by hand
+  const NotTranslatedLine = variation => {
+
+    const blocks = variation.not_translated || []
+
+    if (!blocks.length) {
+      return null
+    }
+
+    // the block types by their names in the editor, once each
+    const types = [...new Set(blocks.map(({ type }) => BlockRegistry.get(type)?.name || type))]
+
+    return Span({
+        className: 'gh-text small',
+        title    : blocks.map(({ note }) => note).filter((note, i, notes) => notes.indexOf(note) === i).join(' '),
+      },
+      // translators: 1: how many blocks, 2: their types, like "Global block, Posts"
+      sprintf(_n('%1$d block to check by hand: %2$s', '%1$d blocks to check by hand: %2$s', blocks.length, 'groundhogg'),
+        blocks.length, escHTML(types.join(', '))))
+  }
+
+  /**
+   * The Translate button of a variation, when the site's AI can translate. The open email is reloaded after, since
+   * the translation is saved to it.
+   *
+   * @param {Object}   variation
+   * @param {Function} morph
+   * @return {HTMLElement|null}
+   */
+  const TranslateVariationButton = (variation, morph) => {
+
+    if (!Groundhogg.ai.has || !Groundhogg.ai.has('translate-email') || !variation.locale || !variation.to_translate) {
+      return null
+    }
+
+    const isOpen = variation.id === getEmail().ID
+
+    const button = Groundhogg.ai.AiButton({
+      id       : `translate-variation-${ variation.id }`,
+      job      : 'translate-email',
+      label    : __('Translate', 'groundhogg'),
+      working  : __('Translating', 'groundhogg'),
+      className: 'gh-button secondary small',
+      input    : { email_id: variation.id },
+      onDone   : ({ translated = 0, left_to_translate = 0 }) => {
+
+        if (isOpen) {
+          window.location.reload()
+          return
+        }
+
+        dialog({
+          message: left_to_translate
+            // translators: 1: how many strings were translated, 2: how many are left
+            ? sprintf(__('Translated %1$d. %2$d left, translate again to do the rest.', 'groundhogg'), translated, left_to_translate)
+            // translators: %d: how many strings were translated
+            : sprintf(__('Translated %d. Open the variation to check it, then make it ready.', 'groundhogg'), translated),
+        })
+
+        fetchVariations().then(morph)
+      },
+    })
+
+    // the translation is saved to the email, and reloading it would lose unsaved changes. Capturing runs before the
+    // button's own click handler.
+    if (isOpen) {
+      button.addEventListener('click', e => {
+        if (State.hasChanges) {
+          e.stopImmediatePropagation()
+          dialog({
+            type   : 'error',
+            message: __('Save your changes first, the translation is saved to this email.', 'groundhogg'),
+          })
+        }
+      }, true)
+    }
+
+    return button
+  }
+
+  /**
+   * The email's A/B test: each version's results, which is ahead, picking the winner, and adding a test version
+   *
+   * @param {Object}   data  what the variations route returns
+   * @param {Function} morph
+   * @return {HTMLElement}
+   */
+  const ABTestSection = (data, morph) => {
+
+    const { test } = data
+    const percent = rate => `${ Math.round(rate * 1000) / 10 }%`
+
+    const pick = winner_id => {
+      post(`${ variationsRoute() }/winner`, { winner_id }).then(data => {
+        VariationsState.set({ data })
+        morph()
+      }).catch(err => dialog({ type: 'error', message: escHTML(err.message) }))
+    }
+
+    const versions = test ? test.versions.filter(v => v.kind !== 'audience') : []
+    const titleOf = id => ( versions.find(v => v.id === id) || {} ).title || ''
+
+    let summary = __('No results yet. Make the test version ready to start the test.', 'groundhogg')
+
+    if (test && test.winner) {
+      // translators: %s: the title of the winning version
+      summary = sprintf(__('%s won. Everyone in the test gets it now.', 'groundhogg'), `<b>${ escHTML(titleOf(test.winner)) }</b>`)
+    }
+    else if (test && test.leader) {
+      summary = sprintf(
+        // translators: 1: the title of the version that's ahead, 2: clicks or opens, 3: how confident, like 87%
+        __('%1$s is ahead on %2$s, %3$s sure.', 'groundhogg'),
+        `<b>${ escHTML(titleOf(test.leader)) }</b>`,
+        test.metric === 'opens' ? __('opens', 'groundhogg') : __('clicks', 'groundhogg'),
+        percent(test.confidence),
+      ) + ' ' + ( test.suggested_winner
+        ? __('That\'s enough to pick it.', 'groundhogg')
+        : __('Keep the test running until it\'s 95% sure.', 'groundhogg') )
+    }
+
+    return Div({ className: 'display-flex column gap-5' }, [
+      makeEl('hr', { style: { margin: '5px 0', width: '100%' } }),
+      makeEl('b', {}, __('A/B test', 'groundhogg')),
+      !test ? Pg({ className: 'gh-text small' }, __('Test another subject line or design: add a test version, change it, and make it ready. Contacts are split between the versions, and each one always gets the same version.', 'groundhogg')) : null,
+      ...versions.map(version => Div({
+        className: 'gh-panel outlined display-flex column gap-5',
+        style    : { padding: '10px' },
+      }, [
+        Div({ className: 'display-flex gap-5 align-center space-between' }, [
+          version.id === getEmail().ID
+            ? makeEl('b', {}, escHTML(version.title))
+            : An({ href: version.kind === 'email' ? data.original.edit_url : ( data.variations.find(v => v.id === version.id) || {} ).edit_url }, escHTML(version.title)),
+          test.winner === version.id
+            ? Span({ className: 'pill green' }, __('Winner', 'groundhogg'))
+            : ( version.status === 'ready' ? null : Span({ className: 'pill orange' }, __('Draft', 'groundhogg')) ),
+        ]),
+        Span({ className: 'gh-text small' }, sprintf(
+          // translators: 1: share of the test, 2: how many it was sent to, 3: open rate, 4: click rate
+          __('%1$s of the test · Sent %2$s · Opened %3$s · Clicked %4$s', 'groundhogg'),
+          `${ version.weight }%`, version.sent.toLocaleString(), percent(version.open_rate), percent(version.click_rate),
+        )),
+        !test.winner && version.status === 'ready' && test.leader ? Button({
+          className: 'gh-button secondary small',
+          onClick  : () => pick(version.id),
+        }, __('Pick as winner', 'groundhogg')) : null,
+      ])),
+      test ? Pg({ className: 'gh-text small' }, summary) : null,
+      Div({ className: 'display-flex gap-5' }, [
+        Button({
+          id       : 'add-test-version',
+          className: `gh-button secondary small${ VariationsState.adding ? ' loading-dots' : '' }`,
+          disabled : VariationsState.adding,
+          onClick  : () => {
+
+            if (State.hasChanges) {
+              dialog({
+                type   : 'error',
+                message: __('Save your changes first, the test version starts as a copy of this email.', 'groundhogg'),
+              })
+              return
+            }
+
+            VariationsState.set({ adding: true })
+            morph()
+
+            post(variationsRoute(), { kind: 'test' }).then(data => {
+              VariationsState.set({ data, adding: false })
+              dialog({
+                message: __('Added a draft copy. Change what you want to test, then make it ready.', 'groundhogg'),
+              })
+            }).catch(err => {
+              VariationsState.set({ adding: false })
+              dialog({ type: 'error', message: escHTML(err.message) })
+            }).finally(morph)
+          },
+        }, __('Add a test version', 'groundhogg')),
+        test && test.winner ? Button({
+          className: 'gh-button secondary text small',
+          onClick  : () => pick(0),
+        }, __('Start over', 'groundhogg')) : null,
+      ]),
+    ])
+  }
+
+  /**
+   * Other versions of the email, like the email in other languages: each contact gets the one for them, or this one.
+   * On a variation, the email it's a version of.
+   */
+  const VariationsControls = () => {
+
+    // templates and global blocks can't have variations, and an email that isn't saved yet has nothing to copy
+    if (!getEmail().ID || isGlobalBlockEditor() || Number(getEmailData().is_template) === 1) {
+      return null
+    }
+
+    // the server says when it can't have any either, like before the database update that adds them
+    if (VariationsState.loaded && VariationsState.data && !VariationsState.data.supported) {
+      return null
+    }
+
+    return ControlGroup({
+        id  : 'variations',
+        name: __('Variations', 'groundhogg'),
+      },
+      [
+        Div({
+          id       : 'email-variations',
+          className: 'display-flex column gap-10',
+        }, morph => {
+
+          if (!VariationsState.loaded) {
+
+            if (!VariationsState.loading) {
+              // the whole panel, which hides the group when the email can't have variations
+              fetchVariations().then(() => VariationsState.data && !VariationsState.data.supported ? morphControls() : morph())
+            }
+
+            return Span({ className: 'loading-dots' }, __('Loading', 'groundhogg'))
+          }
+
+          if (VariationsState.error) {
+            return Pg({}, escHTML(VariationsState.error))
+          }
+
+          const {
+            supported,
+            is_variation,
+            original,
+            variations = [],
+            languages = [],
+          } = VariationsState.data
+
+          if (!supported) {
+            return null
+          }
+
+          const Row = variation => Div({
+            className: 'gh-panel outlined display-flex column gap-5',
+            style    : { padding: '10px' },
+          }, [
+            Div({ className: 'display-flex gap-5 align-center space-between' }, [
+              variation.id === getEmail().ID
+                ? makeEl('b', {}, escHTML(variation.title))
+                : An({ href: variation.edit_url }, escHTML(variation.title)),
+              Span({ className: `pill ${ variation.status === 'ready' ? 'green' : 'orange' }` },
+                variation.status === 'ready' ? __('Ready', 'groundhogg') : __('Draft', 'groundhogg')),
+            ]),
+            Span({ className: 'gh-text small' }, escHTML(variationAudienceLabel(variation))),
+            variation.to_translate ? Div({ className: 'display-flex gap-5 align-center space-between' }, [
+              Span({ className: 'gh-text small' },
+                // translators: %d: how many pieces of text aren't translated
+                sprintf(_n('%d string to translate', '%d strings to translate', variation.to_translate, 'groundhogg'), variation.to_translate)),
+              TranslateVariationButton(variation, morph),
+            ]) : null,
+            NotTranslatedLine(variation),
+          ])
+
+          if (is_variation) {
+
+            const current = variations.find(v => v.id === getEmail().ID)
+
+            return Fragment([
+              Pg({}, sprintf(
+                current && current.kind === 'test'
+                  // translators: %s: a link to the email this is a variation of
+                  ? __('This is a version of %s for its A/B test. It gets its share of the test once it\'s ready.', 'groundhogg')
+                  // translators: %s: a link to the email this is a variation of
+                  : __('This is a version of %s. Contacts in its audience get it instead, once it\'s ready.', 'groundhogg'),
+                `<a href="${ original.edit_url }">${ escHTML(original.title) }</a>`,
+              )),
+              current ? Row(current) : null,
+            ])
+          }
+
+          return Fragment([
+            Pg({}, __('Send other versions of this email, like the email in other languages. Each contact gets the first ready version they\'re in the audience of, or this email.', 'groundhogg')),
+            ...variations.filter(v => v.kind !== 'test').map(Row),
+            languages.length ? Div({ className: 'display-flex gap-5' }, [
+              Select({
+                id      : 'add-variation-language',
+                className: 'full-width',
+                selected: VariationsState.locale,
+                options : [
+                  { value: '', text: __('Add a language', 'groundhogg') },
+                  // the site's other languages, with how many contacts speak each
+                  ...languages.map(({ locale, name, contacts }) => ( {
+                    value: locale,
+                    text : contacts
+                      // translators: 1: a language, 2: how many contacts speak it
+                      ? sprintf(_n('%1$s (%2$s contact)', '%1$s (%2$s contacts)', contacts, 'groundhogg'), escHTML(name), contacts.toLocaleString())
+                      : escHTML(name),
+                  } )),
+                ],
+                // again, so Add can be clicked once a language is picked
+                onChange: e => {
+                  VariationsState.set({ locale: e.target.value })
+                  morph()
+                },
+              }),
+              Button({
+                id       : 'add-variation',
+                className: `gh-button secondary${ VariationsState.adding ? ' loading-dots' : '' }`,
+                disabled : !VariationsState.locale || VariationsState.adding,
+                onClick  : () => {
+
+                  if (State.hasChanges) {
+                    dialog({
+                      type   : 'error',
+                      message: __('Save your changes first, the new version starts as a copy of this email.', 'groundhogg'),
+                    })
+                    return
+                  }
+
+                  VariationsState.set({ adding: true })
+                  morph()
+
+                  post(variationsRoute(), { locale: VariationsState.locale }).then(data => {
+                    VariationsState.set({ data, adding: false, locale: '' })
+                    dialog({
+                      message: __('Added a draft copy. Translate it, then make it ready.', 'groundhogg'),
+                    })
+                  }).catch(err => {
+                    VariationsState.set({ adding: false })
+                    dialog({ type: 'error', message: escHTML(err.message) })
+                  }).finally(morph)
+                },
+              }, __('Add', 'groundhogg')),
+            ]) : null,
+            !languages.length && !variations.some(v => v.kind !== 'test')
+              ? Pg({ className: 'gh-text small' }, __('The site is in one language. With a multilingual plugin like WPML or Polylang, its other languages can be added here. AI agents can add versions for other audiences too.', 'groundhogg'))
+              : null,
+            ABTestSection(VariationsState.data, morph),
+          ])
+        }),
+      ])
+  }
+
   const BasicEmailControls = () => {
     let {
       reply_to_override = '',
@@ -4721,14 +5432,19 @@
               label  : 'Subject line',
               stacked: true,
             },
-            InputWithReplacements({
-              type     : 'text',
-              id       : 'subject-line',
-              className: 'full-width',
-              value    : getEmailData().subject,
-              onInput  : e => setEmailData({ subject: e.target.value }),
+            Div({
+              className: 'gh-ai-subject-row display-flex gap-5 align-center',
+            }, [
+              InputWithReplacements({
+                type     : 'text',
+                id       : 'subject-line',
+                className: 'full-width',
+                value    : getEmailData().subject,
+                onInput  : e => setEmailData({ subject: e.target.value }),
 
-            })) : null,
+              }),
+              SubjectLineIdeas(),
+            ])) : null,
           Control({
               label  : 'Send this email from...',
               stacked: true,
@@ -4842,6 +5558,7 @@
 
         ]),
       isBlockEditor() ? TemplateControls() : null,
+      VariationsControls(),
       isGlobalBlockEditor() ? null : ControlGroup({
           id  : 'campaigns',
           name: 'Campaigns',
@@ -4896,6 +5613,436 @@
         HTMLEditorNotice()) : null,
     ])
   }
+
+  /**
+   * Open the file picker for font files
+   *
+   * @param onFiles {function(File[])}
+   */
+  const pickFontFiles = onFiles => {
+    let input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.woff2,.woff,.ttf,.otf'
+    input.multiple = true
+    input.addEventListener('change', e => onFiles([...e.target.files]))
+    input.click()
+  }
+
+  const fontWeightNames = {
+    100: __('Thin', 'groundhogg'),
+    200: __('Extra Light', 'groundhogg'),
+    300: __('Light', 'groundhogg'),
+    400: __('Regular', 'groundhogg'),
+    500: __('Medium', 'groundhogg'),
+    600: __('Semi Bold', 'groundhogg'),
+    700: __('Bold', 'groundhogg'),
+    800: __('Extra Bold', 'groundhogg'),
+    900: __('Black', 'groundhogg'),
+  }
+
+  /**
+   * After the uploaded fonts change: save them, and show them
+   *
+   * @return {Promise<void>}
+   */
+  const saveCustomFonts = () => CustomFonts.save().then(() => {
+    morphControls()
+    morphBlocks()
+  }).catch(err => {
+    dialog({
+      message: err.message,
+      type   : 'error',
+    })
+  })
+
+  /**
+   * Upload font files, to a font if one is given, otherwise to the font the file name suggests, which is added if
+   * there isn't one
+   *
+   * @param files {File[]}
+   * @param toFontId {string|null}
+   * @return {Promise<void>}
+   */
+  const uploadFontFiles = async (files, toFontId = null) => {
+
+    if (!files.length) {
+      return
+    }
+
+    const { close } = loadingModal()
+
+    try {
+      for (let file of files) {
+
+        let uploaded = await CustomFonts.upload(file)
+
+        let font = toFontId ? CustomFonts.get(toFontId) : CustomFonts.fonts.find(f => f.name.toLowerCase() === uploaded.name.toLowerCase())
+
+        if (!font) {
+          let name = CustomFonts.cleanName(uploaded.name) || __('Uploaded font', 'groundhogg')
+
+          // A name like a built-in font's, Arial, is taken
+          for (let i = 2; !CustomFonts.nameIsFree(name); i++) {
+            name = CustomFonts.cleanName(`${ CustomFonts.cleanName(uploaded.name) || __('Uploaded font', 'groundhogg') } ${ i }`)
+          }
+
+          font = CustomFonts.add(name)
+        }
+
+        // One file per weight and style, an upload replaces the file that was
+        CustomFonts.removeFiles(font, f => f.weight === uploaded.weight && f.style === uploaded.style)
+
+        font.files = [
+          ...font.files,
+          {
+            file  : uploaded.file,
+            url   : uploaded.url,
+            weight: uploaded.weight,
+            style : uploaded.style,
+          },
+        ].sort((a, b) => `${ a.weight }${ a.style }`.localeCompare(`${ b.weight }${ b.style }`))
+      }
+    }
+    catch (err) {
+      dialog({
+        message: err.message,
+        type   : 'error',
+      })
+    }
+
+    await saveCustomFonts()
+
+    close()
+  }
+
+  /**
+   * What a font file is, like "Bold Italic", or "All weights" for a variable font
+   *
+   * @param file {{weight: string, style: string}}
+   * @return {string}
+   */
+  const fontFileName = file => {
+
+    if (file.weight === 'variable') {
+      return file.style === 'italic' ? __('All weights, italic', 'groundhogg') : __('All weights', 'groundhogg')
+    }
+
+    let weight = fontWeightNames[file.weight] ?? file.weight
+
+    return file.style === 'italic' ? sprintf(__('%s Italic', 'groundhogg'), weight) : weight
+  }
+
+  const mutedText = {
+    fontSize: '13px',
+    color   : 'var(--gh-dark-50, #646970)',
+  }
+
+  const deleteUploadedFont = font => dangerConfirmationModal({
+    //language=HTML
+    alert: `<p>${ sprintf(__('Delete %s and its files?', 'groundhogg'), escHTML(font.name)) }</p>
+    <p>${ __('Emails that use it will show its fallback instead, even ones already sent.', 'groundhogg') }</p>`,
+
+    confirmText: __('Delete', 'groundhogg'),
+    onConfirm  : () => {
+      CustomFonts.delete(font.id)
+      saveCustomFonts()
+    },
+  })
+
+  /**
+   * Edit an uploaded font: its name, its fallback, and which weight and style each of its files is
+   *
+   * @param font
+   */
+  const editUploadedFont = font => Modal({
+    width: '500px',
+  }, ({ close, morph }) => {
+
+    const saveAndMorph = () => saveCustomFonts().then(() => morph())
+
+    const FontFile = file => Div({
+        className: 'display-flex gap-5 align-center',
+      },
+      [
+        Span({
+            title: file.file,
+            style: {
+              ...mutedText,
+              flexGrow    : 1,
+              minWidth    : 0,
+              overflow    : 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace  : 'nowrap',
+            },
+          },
+          file.file),
+        Select({
+          id      : `font-file-${ file.file }-weight`,
+          options : CustomFonts.weights.map(weight => ( {
+            value: weight,
+            text : weight === 'variable' ? __('All weights', 'groundhogg') : `${ weight } ${ fontWeightNames[weight] }`,
+          } )),
+          selected: file.weight,
+          onChange: e => {
+            file.weight = e.target.value
+            saveAndMorph()
+          },
+        }),
+        Select({
+          id      : `font-file-${ file.file }-style`,
+          options : {
+            normal: __('Normal', 'groundhogg'),
+            italic: __('Italic', 'groundhogg'),
+          },
+          selected: file.style,
+          onChange: e => {
+            file.style = e.target.value
+            saveAndMorph()
+          },
+        }),
+        Button({
+            id       : `font-file-${ file.file }-delete`,
+            className: 'gh-button danger text icon small',
+            onClick  : e => {
+              CustomFonts.removeFiles(font, f => f.file === file.file)
+              saveAndMorph()
+            },
+          },
+          [
+            Dashicon('trash'),
+            ToolTip(__('Delete this file', 'groundhogg'), 'left'),
+          ]),
+      ])
+
+    return Div({
+        className: 'display-flex column gap-20',
+      },
+      [
+        Div({
+            className: 'gh-header modal-header',
+          },
+          [
+            MakeEl.H3({
+                style: {
+                  fontFamily: CustomFonts.stack(font),
+                },
+              },
+              font.name),
+            Button({
+                className: 'gh-button icon secondary text',
+                onClick  : close,
+              },
+              Dashicon('no-alt')),
+          ]),
+        Control({
+            label  : __('Name', 'groundhogg'),
+            stacked: true,
+          },
+          Input({
+            className: 'full-width',
+            id       : 'edit-font-name',
+            value    : font.name,
+            onChange : e => {
+
+              let name = CustomFonts.cleanName(e.target.value)
+
+              if (!CustomFonts.nameIsFree(name, font.id)) {
+                dialog({
+                  message: __('Another font already has that name.', 'groundhogg'),
+                  type   : 'error',
+                })
+                return
+              }
+
+              CustomFonts.rename(font.id, name)
+              saveAndMorph()
+            },
+          })),
+        Div({
+            className: 'display-flex column gap-5',
+          },
+          [
+            Control({
+                label  : __('Fallback', 'groundhogg'),
+                stacked: true,
+              },
+              Select({
+                id       : 'edit-font-fallback',
+                className: 'full-width',
+                options  : builtInFonts.map(stack => ( {
+                  value: stack,
+                  text : fontName(stack),
+                } )),
+                selected : font.fallback,
+                onChange : e => {
+                  font.fallback = e.target.value
+                  saveAndMorph()
+                },
+              })),
+            Span({ style: mutedText },
+              __('Gmail, Outlook on Windows and Yahoo don\'t show uploaded fonts, they show this one instead.', 'groundhogg')),
+          ]),
+        Div({
+            className: 'display-flex column gap-10',
+          },
+          [
+            Div({
+                className: 'display-flex column gap-5',
+              },
+              [
+                makeEl('label', {}, __('Files', 'groundhogg')),
+                Span({ style: mutedText },
+                  __('Each file is one weight and style of the font, like Bold or Italic. A variable font file has all the weights in one file, those say "All weights".', 'groundhogg')),
+              ]),
+            ...font.files.map(FontFile),
+            Button({
+                id       : 'edit-font-upload',
+                className: 'gh-button secondary',
+                onClick  : e => pickFontFiles(files => uploadFontFiles(files, font.id).then(() => morph())),
+              },
+              __('Upload more files', 'groundhogg')),
+          ]),
+      ])
+  })
+
+  /**
+   * Add a font the site has already
+   *
+   * @param font {{id: string}}
+   * @return {Promise<void>}
+   */
+  const addSiteFont = async font => {
+
+    const { close } = loadingModal()
+
+    try {
+      await CustomFonts.addSiteFont(font.id)
+      morphControls()
+      morphBlocks()
+    }
+    catch (err) {
+      dialog({
+        message: err.message,
+        type   : 'error',
+      })
+    }
+
+    close()
+  }
+
+  const siteFontSources = {
+    theme  : __('Your theme', 'groundhogg'),
+    library: __('Font Library', 'groundhogg'),
+  }
+
+  /**
+   * The fonts the site has already, with a button to add each
+   *
+   * @return {HTMLElement|null}
+   */
+  const SiteFonts = () => CustomFonts.siteFonts.length ? Div({
+      className: 'display-flex column gap-10',
+    },
+    [
+      Div({
+          className: 'display-flex column gap-5',
+        },
+        [
+          makeEl('label', {}, __('Fonts on this site', 'groundhogg')),
+          Span({ style: mutedText },
+            __('Your site uses these already. Add one to use it in emails.', 'groundhogg')),
+        ]),
+      ...CustomFonts.siteFonts.map(font => Div({
+          id       : `site-font-${ font.id }`,
+          className: 'space-between gap-10',
+        },
+        [
+          Div({
+              className: 'display-flex column',
+              style    : {
+                minWidth: 0,
+              },
+            },
+            [
+              Span({
+                  style: {
+                    fontFamily: CustomFonts.stack(font),
+                    fontSize  : '16px',
+                  },
+                },
+                font.name),
+              Span({ style: mutedText },
+                [siteFontSources[font.source] ?? __('This site', 'groundhogg'), font.files.map(fontFileName).join(', ')].join(' · ')),
+            ]),
+          Button({
+              id       : `site-font-${ font.id }-add`,
+              className: 'gh-button secondary small',
+              onClick  : e => addSiteFont(font),
+            },
+            __('Add', 'groundhogg')),
+        ])),
+    ]) : null
+
+  const UploadedFontsControls = () => ControlGroup({
+      id  : 'uploaded-fonts',
+      name: __('Uploaded Fonts', 'groundhogg'),
+    },
+    [
+      `<p>${ __('Use your own font files. Apple Mail, iOS Mail and Thunderbird show them, other mail apps show the font\'s fallback.', 'groundhogg') }</p>`,
+      ...CustomFonts.fonts.map(font => Div({
+          id       : `uploaded-font-${ font.id }`,
+          className: 'space-between gap-10',
+        },
+        [
+          Div({
+              className: 'display-flex column',
+              style    : {
+                minWidth: 0,
+              },
+            },
+            [
+              Span({
+                  style: {
+                    fontFamily: CustomFonts.stack(font),
+                    fontSize  : '16px',
+                  },
+                },
+                font.name),
+              Span({ style: mutedText },
+                font.files.length ? font.files.map(fontFileName).join(', ') : __('No files yet', 'groundhogg')),
+            ]),
+          Button({
+              id       : `uploaded-font-${ font.id }-more`,
+              className: 'gh-button secondary text icon small',
+              title    : __('Font options', 'groundhogg'),
+              onClick  : e => moreMenu(e.currentTarget, [
+                {
+                  key     : 'edit',
+                  text    : __('Edit', 'groundhogg'),
+                  onSelect: () => editUploadedFont(font),
+                },
+                {
+                  key     : 'upload',
+                  text    : __('Upload more files', 'groundhogg'),
+                  onSelect: () => pickFontFiles(files => uploadFontFiles(files, font.id)),
+                },
+                {
+                  key     : 'delete',
+                  text    : __('Delete', 'groundhogg'),
+                  onSelect: () => deleteUploadedFont(font),
+                },
+              ]),
+            },
+            Dashicon('ellipsis')),
+        ])),
+      Button({
+          id       : 'upload-font',
+          className: 'gh-button grey',
+          onClick  : e => pickFontFiles(files => uploadFontFiles(files)),
+        },
+        __('Upload Font', 'groundhogg')),
+      SiteFonts(),
+    ])
 
   const EditorControls = () => {
 
@@ -4993,6 +6140,7 @@
             'Add Font'),
 
         ]),
+      canManageFonts ? UploadedFontsControls() : null,
       ControlGroup({
           id  : 'global-socials',
           name: 'Social Accounts',
@@ -5401,7 +6549,7 @@
                       })
                     },
                   }),
-
+                  SubjectLineIdeas(),
                 ]),
               Div({
                   className: 'inline-label',
@@ -5419,7 +6567,7 @@
                       })
                     },
                   }),
-
+                  PreviewTextIdeas(),
                 ]),
 
             ]),
@@ -7425,6 +8573,7 @@
 
     // language=CSS
     return `
+        ${ CustomFonts.faceCSS() }
         ${ getTemplateMceCSS() }
         body {
             ${ objectToStyle(bodyStyle) }

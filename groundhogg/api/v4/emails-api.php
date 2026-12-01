@@ -9,11 +9,15 @@ use Groundhogg\Classes\Inbox;
 use Groundhogg\Classes\Message;
 use Groundhogg\Contact;
 use Groundhogg\Email;
+use Groundhogg\Email_Fonts;
 use Groundhogg\Email_Logger;
+use Groundhogg\Email_Variations;
 use Groundhogg\Email_Video_Thumbnail;
 use Groundhogg\Event;
 use Groundhogg\Library_Email;
+use Groundhogg\Multilingual;
 use Groundhogg\Plugin;
+use WP_Error;
 use WP_REST_Request;
 use WP_REST_Server;
 use function Groundhogg\array_map_to_contacts;
@@ -77,6 +81,31 @@ class Emails_Api extends Base_Object_Api {
 				'methods'             => WP_REST_Server::CREATABLE,
 				'callback'            => [ $this, 'sent_test' ],
 				'permission_callback' => [ $this, 'send_permissions_callback' ]
+			],
+		] );
+
+		// an email's variations, like the email in other languages, for the email editor
+		register_rest_route( self::NAME_SPACE, "/{$route}/(?P<{$key}>\d+)/variations", [
+			[
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => [ $this, 'read_variations' ],
+				// for the editors: it has the A/B results and how many contacts speak each language, which a template
+				// site's public read access shouldn't give away
+				'permission_callback' => [ $this, 'update_permissions_callback' ]
+			],
+			[
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'create_variation' ],
+				'permission_callback' => [ $this, 'create_permissions_callback' ]
+			],
+		] );
+
+		// end an email's A/B test, or start it over
+		register_rest_route( self::NAME_SPACE, "/{$route}/(?P<{$key}>\d+)/variations/winner", [
+			[
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'declare_variation_winner' ],
+				'permission_callback' => [ $this, 'update_permissions_callback' ]
 			],
 		] );
 
@@ -153,6 +182,129 @@ class Emails_Api extends Base_Object_Api {
 				'permission_callback' => [ $this, 'update_permissions_callback' ]
 			],
 		] );
+
+		// Uploading a font file for the editor's uploaded fonts, which are saved with the other editor settings
+		register_rest_route( self::NAME_SPACE, "/{$route}/fonts", [
+			[
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'upload_font' ],
+				'permission_callback' => [ $this, 'upload_font_permissions_callback' ]
+			],
+			// Saving the editor's changes to the fonts, merged with what's saved so a font added elsewhere isn't lost
+			[
+				'methods'             => WP_REST_Server::EDITABLE,
+				'callback'            => [ $this, 'save_fonts' ],
+				'permission_callback' => [ $this, 'upload_font_permissions_callback' ],
+				'args'                => [
+					'fonts'         => [
+						'required' => true,
+						'type'     => 'array',
+					],
+					'deleted_fonts' => [
+						'type'    => 'array',
+						'items'   => [ 'type' => 'string' ],
+						'default' => [],
+					],
+					'deleted_files' => [
+						'type'    => 'array',
+						'items'   => [ 'type' => 'string' ],
+						'default' => [],
+					],
+				],
+			],
+		] );
+
+		// Adding a font the site has already, like the theme's, to the uploaded fonts
+		register_rest_route( self::NAME_SPACE, "/{$route}/fonts/site", [
+			[
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'add_site_font' ],
+				'permission_callback' => [ $this, 'upload_font_permissions_callback' ],
+				'args'                => [
+					'id' => [
+						'required'          => true,
+						'type'              => 'string',
+						'sanitize_callback' => 'sanitize_text_field',
+					],
+				],
+			],
+		] );
+	}
+
+	/**
+	 * Save the editor's fonts
+	 *
+	 * @param WP_REST_Request $request
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public function save_fonts( WP_REST_Request $request ) {
+
+		$fonts = Email_Fonts::save_from_editor(
+			(array) $request->get_param( 'fonts' ),
+			array_map( 'strval', (array) $request->get_param( 'deleted_fonts' ) ),
+			array_map( 'strval', (array) $request->get_param( 'deleted_files' ) )
+		);
+
+		return self::SUCCESS_RESPONSE( [
+			'items' => $fonts,
+		] );
+	}
+
+	/**
+	 * Add a font the site has already to the uploaded fonts
+	 *
+	 * @param WP_REST_Request $request
+	 *
+	 * @return \WP_Error|\WP_REST_Response
+	 */
+	public function add_site_font( WP_REST_Request $request ) {
+
+		$font = Email_Fonts::add_site_font( (string) $request->get_param( 'id' ) );
+
+		if ( is_wp_error( $font ) ) {
+			return $font;
+		}
+
+		return self::SUCCESS_RESPONSE( [
+			'item' => $font,
+		] );
+	}
+
+	/**
+	 * The editor's settings, which the uploaded fonts are, are saved through the options API, which needs
+	 * manage_options
+	 *
+	 * @return bool
+	 */
+	public function upload_font_permissions_callback() {
+		return current_user_can( 'manage_options' ) && current_user_can( 'edit_emails' );
+	}
+
+	/**
+	 * Upload a font file
+	 *
+	 * @param WP_REST_Request $request
+	 *
+	 * @return \WP_Error|\WP_REST_Response
+	 */
+	public function upload_font( WP_REST_Request $request ) {
+
+		$files = $request->get_file_params();
+
+		if ( empty( $files['file'] ) || ! is_array( $files['file'] ) ) {
+			return self::ERROR_422( 'error', __( 'Choose a font file to upload.', 'groundhogg' ) );
+		}
+
+		$uploaded = Email_Fonts::upload( $files['file'] );
+
+		if ( is_wp_error( $uploaded ) ) {
+			return $uploaded;
+		}
+
+		return self::SUCCESS_RESPONSE( [
+			'item' => $uploaded,
+		] );
 	}
 
 	/**
@@ -165,6 +317,11 @@ class Emails_Api extends Base_Object_Api {
 	public function create_single( WP_REST_Request $request ) {
 		$data      = $request->get_param( 'data' );
 		$meta      = $request->get_param( 'meta' );
+
+		// variations are made with their own route, which checks what they can belong to
+		if ( is_array( $data ) ) {
+			unset( $data['parent_id'] );
+		}
 		$campaigns = wp_parse_id_list( $request->get_param( 'campaigns' ) );
 
 		$object = $this->create_new_object( $data, $meta, $request->has_param( 'force' ) );
@@ -343,11 +500,6 @@ class Emails_Api extends Base_Object_Api {
 		] );
 	}
 
-	/**
-	 * Overlay a play button onto a video thumbnail
-	 *
-	 * @param $request
-	 */
 	/**
 	 * The thumbnail of a video with a play button and/or progress bar on it, for the email editor's video block
 	 *
@@ -889,8 +1041,122 @@ class Emails_Api extends Base_Object_Api {
 		return self::SUCCESS_RESPONSE( [ 'item' => $email ] );
 	}
 
+	/**
+	 * An email's variations, and the site's languages to add one for. For a variation, the email it's a variation of.
+	 *
+	 * @param WP_REST_Request $request
+	 *
+	 * @return WP_Error|WP_REST_Response
+	 */
+	public function read_variations( WP_REST_Request $request ) {
+
+		$email = new Email( absint( $request->get_param( $this->get_primary_key() ) ) );
+
+		if ( ! $email->exists() ) {
+			return self::ERROR_404();
+		}
+
+		return self::SUCCESS_RESPONSE( Email_Variations::editor_data( $email ) );
+	}
+
+	/**
+	 * Add a variation of an email for a language, starting as a copy of it
+	 *
+	 * @param WP_REST_Request $request
+	 *
+	 * @return WP_Error|WP_REST_Response
+	 */
+	public function create_variation( WP_REST_Request $request ) {
+
+		$email = new Email( absint( $request->get_param( $this->get_primary_key() ) ) );
+
+		if ( ! $email->exists() ) {
+			return self::ERROR_404();
+		}
+
+		if ( ! current_user_can( 'edit_email', $email ) ) {
+			return self::ERROR_403();
+		}
+
+		if ( $request->get_param( 'kind' ) === 'test' ) {
+
+			// a test version, sharing the test evenly with the email and its other test versions
+			$variation = Email_Variations::create( $email, [
+				'kind' => 'test',
+				'copy' => true,
+			] );
+
+		} else {
+
+			$locale = Multilingual::sanitize_locale( $request->get_param( 'locale' ) );
+
+			if ( ! $locale ) {
+				return self::ERROR_400( 'invalid_locale', __( 'Pick a language for the variation.', 'groundhogg' ) );
+			}
+
+			$variation = Email_Variations::create( $email, [
+				'audience' => [ 'locales' => [ $locale ] ],
+				'title'    => sprintf(
+					/* translators: 1: the email's title, 2: a language, like Français */
+					__( '%1$s (%2$s)', 'groundhogg' ),
+					$email->get_title(),
+					Multilingual::get_locale_name( $locale )
+				),
+				'copy'     => true,
+			] );
+		}
+
+		if ( is_wp_error( $variation ) ) {
+			$variation->add_data( [ 'status' => 400 ] );
+
+			return $variation;
+		}
+
+		return self::SUCCESS_RESPONSE( array_merge( Email_Variations::editor_data( $email ), [
+			'created' => $variation->get_id(),
+		] ) );
+	}
+
+	/**
+	 * End an email's A/B test with a winner, or start it over with winner_id 0
+	 *
+	 * @param WP_REST_Request $request
+	 *
+	 * @return WP_Error|WP_REST_Response
+	 */
+	public function declare_variation_winner( WP_REST_Request $request ) {
+
+		$email = new Email( absint( $request->get_param( $this->get_primary_key() ) ) );
+
+		if ( ! $email->exists() ) {
+			return self::ERROR_404();
+		}
+
+		if ( ! current_user_can( 'edit_email', $email ) ) {
+			return self::ERROR_403();
+		}
+
+		$winner = absint( $request->get_param( 'winner_id' ) );
+
+		if ( $winner === 0 ) {
+			Email_Variations::restart_test( $email );
+		} else {
+
+			$declared = Email_Variations::declare_winner( $email, $winner );
+
+			if ( is_wp_error( $declared ) ) {
+				$declared->add_data( [ 'status' => 400 ] );
+
+				return $declared;
+			}
+		}
+
+		return self::SUCCESS_RESPONSE( Email_Variations::editor_data( new Email( $email->get_id() ) ) );
+	}
+
 	public function read( WP_REST_Request $request ) {
-		$query = $request->get_params();
+		// The request must not be able to turn this into an update or a delete
+		$query = \Groundhogg\read_only_query( $request->get_params() );
 
 		if ( $request->has_param( 'remote_templates' ) ) {
 			unset( $query['remote_templates'] );

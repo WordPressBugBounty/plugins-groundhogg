@@ -6,6 +6,7 @@ use Exception;
 use Groundhogg\Admin\Tabbed_Admin_Page;
 use Groundhogg\background\Export_Contacts_Last_Id;
 use Groundhogg\background\Import_Contacts;
+use Groundhogg\Background\Remove_Duplicate_Events;
 use Groundhogg\background\Sync_Users_Last_Id;
 use Groundhogg\Background_Tasks;
 use Groundhogg\Bulk_Jobs\Create_Users;
@@ -14,8 +15,6 @@ use Groundhogg\Contact_Query;
 use Groundhogg\Files;
 use Groundhogg\Plugin;
 use Groundhogg\Properties;
-use Groundhogg\Mcp\Build_With_AI;
-use Groundhogg\Mcp\Connection;
 use Groundhogg\Mobile\Promo;
 use Groundhogg\Queue\Event_Queue;
 use Groundhogg\Reports;
@@ -99,11 +98,6 @@ class Tools_Page extends Tabbed_Admin_Page {
 	public function scripts() {
 		wp_enqueue_style( 'groundhogg-admin-element' );
 
-		// what the assistant can build and look into once it's connected, see admin/tools/mcp.php
-		if ( $this->get_current_tab() === Connection::TAB ) {
-			Build_With_AI::enqueue( 'strategy', [], [ 'email', 'flow', 'setup', 'troubleshoot' ] );
-		}
-
 		if ( $this->get_current_tab() === 'cron' ) {
 			wp_enqueue_script( 'groundhogg-admin-cron-jobs' );
 
@@ -174,8 +168,6 @@ class Tools_Page extends Tabbed_Admin_Page {
 		add_action( 'wp_ajax_gh_install_cron', [ $this, 'ajax_install_gh_cron' ] );
 		add_action( 'wp_ajax_gh_check_cron', [ $this, 'ajax_check_cron' ] );
 		add_action( 'wp_ajax_gh_disable_internal_cron', [ $this, 'ajax_disable_internal_wp_cron' ] );
-		add_action( 'wp_ajax_gh_mcp_step', [ $this, 'ajax_mcp_step' ] );
-		add_action( 'wp_ajax_gh_mcp_view', [ $this, 'ajax_mcp_view' ] );
 	}
 
 	public function ajax_check_cron() {
@@ -253,14 +245,14 @@ class Tools_Page extends Tabbed_Admin_Page {
 
 		$actions = [];
 
-		if ( $this->get_current_tab() === 'import' ) {
+		if ( $this->get_current_tab() === 'import' && current_user_can( 'import_contacts' ) ) {
 			$actions[] = [
 				'link'   => $this->admin_url( [ 'action' => 'add', 'tab' => 'import' ] ),
 				'action' => esc_html__( 'Import New List', 'groundhogg' ),
 			];
 		}
 
-		if ( $this->get_current_tab() === 'export' ) {
+		if ( $this->get_current_tab() === 'export' && current_user_can( 'export_contacts' ) ) {
 			$actions[] = [
 				'link'   => $this->admin_url( [ 'action' => 'choose_columns', 'tab' => 'export' ] ),
 				'action' => esc_html__( 'Export All Contacts', 'groundhogg' ),
@@ -309,13 +301,7 @@ class Tools_Page extends Tabbed_Admin_Page {
 				'slug' => Promo::TAB,
 				'cap'  => Promo::is_available_to() ? 'view_contacts' : 'do_not_allow'
 			],
-			// needs the Abilities API, which arrived with WordPress 6.9. Anyone who works with contacts can connect an
-			// assistant of their own, the steps that change the site check for more, see Connection::can_connect()
-			[
-				'name' => esc_html__( 'AI agent', 'groundhogg' ),
-				'slug' => Connection::TAB,
-				'cap'  => Connection::is_supported() ? 'view_contacts' : 'do_not_allow'
-			],
+			// connecting an AI assistant is on the AI page now, see Groundhogg\Admin\AI\AI_Page
 		];
 
 		return apply_filters( 'groundhogg/admin/tools/tabs', $tabs );
@@ -1074,7 +1060,7 @@ class Tools_Page extends Tabbed_Admin_Page {
 
 		// Add headers to the file first
 		$pointer = fopen( $file_path, 'w' );
-		fputcsv( $pointer, array_values( $headers ) );
+		fputcsv( $pointer, array_values( $headers ), ',', '"', '\\' );
 		fclose( $pointer );
 
 		Background_Tasks::add( new Export_Contacts_Last_Id( $query, $file_name, $columns ) );
@@ -1327,180 +1313,6 @@ class Tools_Page extends Tabbed_Admin_Page {
 	}
 
 	/**
-	 * How to connect an AI agent
-	 */
-	public function mcp_view() {
-		include __DIR__ . '/mcp.php';
-	}
-
-	/**
-	 * The AI agent tab on its own, so the "Build with AI" popup can walk someone through connecting an assistant
-	 * without sending them off to another page. See assets/js/admin/build-with-ai.js.
-	 */
-	public function ajax_mcp_view() {
-
-		if ( ! verify_admin_ajax_nonce() ) {
-			wp_send_json_error( [ 'message' => __( 'This page has expired, please reload it and try again.', 'groundhogg' ) ] );
-		}
-
-		if ( ! Connection::can_connect() ) {
-			wp_send_json_error( [ 'message' => __( 'You are not allowed to do that.', 'groundhogg' ) ] );
-		}
-
-		ob_start();
-		$this->mcp_view();
-
-		wp_send_json_success( [ 'html' => ob_get_clean() ] );
-	}
-
-	/**
-	 * The password an AI agent signs in with, kept in memory so the page can show it once
-	 *
-	 * @var array|null
-	 */
-	public $new_agent_password = null;
-
-	/**
-	 * The steps of the AI agent tab. Each one is a form that works on its own with a page load, and the page also
-	 * sends them in the background, see ajax_mcp_step().
-	 */
-	const MCP_STEPS = [ 'install_mcp_adapter', 'install_mcp_connector', 'create_agent_password' ];
-
-	/**
-	 * Do one of the steps of the AI agent tab
-	 *
-	 * @param string $step one of MCP_STEPS
-	 * @param string $name what to call the password, when the step makes one. Left empty, a name is picked
-	 *
-	 * @return string|WP_Error what was done, in words, or what went wrong
-	 */
-	protected function do_mcp_step( string $step, string $name = '' ) {
-
-		if ( ! Connection::can_connect() || ! in_array( $step, self::MCP_STEPS, true ) ) {
-			return new WP_Error( 'error', __( 'You are not allowed to do that.', 'groundhogg' ) );
-		}
-
-		// the plugin steps change the whole site, so they're for people who can manage its plugins
-		if ( $step !== 'create_agent_password' && ! Connection::can_install( $step === 'install_mcp_adapter' ? Connection::PLUGIN_SLUG : Connection::CONNECTOR_PLUGIN_SLUG ) ) {
-			return new WP_Error( 'error', __( 'You are not allowed to install or activate plugins on this site. Ask an administrator who can.', 'groundhogg' ) );
-		}
-
-		switch ( $step ) {
-
-			case 'install_mcp_adapter':
-
-				$result = Connection::install();
-
-				return is_wp_error( $result ) ? $result : __( 'The MCP Adapter is installed and active.', 'groundhogg' );
-
-			case 'install_mcp_connector':
-
-				if ( ! Connection::can_use_connector_plugin() ) {
-					return new WP_Error( 'error', sprintf(
-					/* translators: %s: the PHP version the plugin needs */
-						__( 'That plugin needs PHP %s or newer, which this site does not have.', 'groundhogg' ),
-						Connection::CONNECTOR_MIN_PHP
-					) );
-				}
-
-				$result = Connection::install( Connection::CONNECTOR_PLUGIN_SLUG );
-
-				return is_wp_error( $result ) ? $result : __( 'The plugin is installed and active.', 'groundhogg' );
-
-			default: // create_agent_password
-
-				// always the person asking, the agent can then do what they can do and nothing more
-				$name    = trim( sanitize_text_field( $name ) );
-				$created = Connection::create_application_password( get_current_user_id(), $name !== '' ? $name : Connection::next_name() );
-
-				if ( is_wp_error( $created ) ) {
-					return $created;
-				}
-
-				// kept in memory so the page can show it, once
-				$this->new_agent_password = $created;
-
-				return __( 'Application password created!', 'groundhogg' );
-		}
-	}
-
-	/**
-	 * Install and activate the MCP adapter plugin
-	 *
-	 * @return true|WP_Error
-	 */
-	public function process_install_mcp_adapter() {
-		return $this->process_mcp_step( 'install_mcp_adapter' );
-	}
-
-	/**
-	 * Install and activate the plugin that adds sign-in for the Claude and ChatGPT apps
-	 *
-	 * @return true|WP_Error
-	 */
-	public function process_install_mcp_connector() {
-		return $this->process_mcp_step( 'install_mcp_connector' );
-	}
-
-	/**
-	 * Make the application password an AI agent signs in with
-	 *
-	 * @return true|WP_Error
-	 */
-	public function process_create_agent_password() {
-		return $this->process_mcp_step( 'create_agent_password' );
-	}
-
-	/**
-	 * A step sent as a form with a page load: the result is a notice
-	 *
-	 * @param string $step
-	 *
-	 * @return true|WP_Error
-	 */
-	protected function process_mcp_step( string $step ) {
-
-		if ( ! Connection::can_connect() ) {
-			$this->wp_die_no_access();
-		}
-
-		$result = $this->do_mcp_step( $step, (string) get_post_var( 'agent_name' ) );
-
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-
-		$this->add_notice( 'success', $result );
-
-		return true;
-	}
-
-	/**
-	 * A step sent in the background: answers with the tab as it is now, so the page can swap it in without a reload.
-	 * No notice is queued, as it would show up on the next page the person opens.
-	 */
-	public function ajax_mcp_step() {
-
-		if ( ! verify_admin_ajax_nonce() ) {
-			wp_send_json_error( [ 'message' => __( 'This page has expired, please reload it and try again.', 'groundhogg' ) ] );
-		}
-
-		$result = $this->do_mcp_step( sanitize_key( (string) get_post_var( 'step' ) ), (string) get_post_var( 'agent_name' ) );
-
-		if ( is_wp_error( $result ) ) {
-			wp_send_json_error( [ 'message' => $result->get_error_message() ] );
-		}
-
-		ob_start();
-		$this->mcp_view();
-
-		wp_send_json_success( [
-			'message' => $result,
-			'html'    => ob_get_clean(),
-		] );
-	}
-
-	/**
 	 * Re-sync user IDs
 	 *
 	 * @throws Exception
@@ -1537,6 +1349,27 @@ class Tools_Page extends Tabbed_Admin_Page {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Remove events that were added to the event history more than once
+	 *
+	 * @return string|WP_Error
+	 */
+	public function process_remove_duplicate_events() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			$this->wp_die_no_access();
+		}
+
+		$added = Background_Tasks::add( new Remove_Duplicate_Events() );
+
+		if ( is_wp_error( $added ) ) {
+			return $added;
+		}
+
+		notices()->add_user_notice( __( 'Duplicate events are being removed from the event history in the background. You will get a notice when it is done.', 'groundhogg' ) );
+
+		return admin_page_url( 'gh_tools', [ 'tab' => 'misc' ] );
 	}
 
 }

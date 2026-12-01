@@ -49,6 +49,7 @@ class Site_Health {
 			'background_tasks' => [ __( 'Background tasks are running', 'groundhogg' ), 'test_background_tasks' ],
 			'database'         => [ __( 'The database is up to date', 'groundhogg' ), 'test_database' ],
 			'permalinks'       => [ __( 'Permalinks work with tracking and the preferences center', 'groundhogg' ), 'test_permalinks' ],
+			'private_files'    => [ __( 'Private files can\'t be downloaded', 'groundhogg' ), 'test_private_files' ],
 			'safe_mode'        => [ __( 'Safe mode is off', 'groundhogg' ), 'test_safe_mode' ],
 			'updates'          => [ __( 'The plugin and its extensions are up to date', 'groundhogg' ), 'test_updates' ],
 		];
@@ -59,6 +60,11 @@ class Site_Health {
 
 		if ( Plugin::instance()->bounce_checker->get_bounce_inbox() ) {
 			$direct['bounces'] = [ __( 'Bounces can be checked', 'groundhogg' ), 'test_bounces' ];
+		}
+
+		// WordPress 7.0's AI client, with the keys in Settings › Connectors
+		if ( AI\AI::is_supported() ) {
+			$direct['ai'] = [ __( 'AI features are ready', 'groundhogg' ), 'test_ai' ];
 		}
 
 		if ( ! is_white_labeled() && ! empty( Extension::get_extensions() ) ) {
@@ -625,6 +631,63 @@ class Site_Health {
 	}
 
 	/**
+	 * The uploads folder has imports, exports and files uploaded for contacts. Its .htaccess keeps them private, but only
+	 * servers that read .htaccess files do what it says, nginx doesn't. Its email fonts and video thumbnails folders
+	 * have to be public, which a server that blocks the whole folder breaks.
+	 *
+	 * @return array
+	 */
+	public function test_private_files() {
+
+		$public = files()->is_private_dir_public();
+
+		// the admin styles code as inline, with padding and a background, which inside a pre shades each line and
+		// indents the first, so it's a block here
+		$rules = '<pre style="margin:1em 0;white-space:pre"><code style="display:block;overflow-x:auto;padding:12px 16px;margin:0;border-radius:4px;background:rgba(0,0,0,.05);line-height:1.6;tab-size:4">' . esc_html( files()->nginx_rules() ) . '</code></pre>';
+
+		if ( $public === false ) {
+
+			// private files are safe, but the server might block the public ones with them
+			$blocked = array_keys( array_filter( files()->public_dirs(), function ( $types, $subdir ) {
+				return files()->can_load_public_dir( (string) $subdir ) === false;
+			}, ARRAY_FILTER_USE_BOTH ) );
+
+			if ( empty( $blocked ) ) {
+				return $this->result( 'private_files', 'good', __( 'Private files can\'t be downloaded', 'groundhogg' ), $this->paragraphs(
+					__( 'Imports, exports and files uploaded for contacts can only be downloaded by people who are allowed to see them, and mail apps can load email fonts and video thumbnails.', 'groundhogg' )
+				) );
+			}
+
+			$folders = array_map( function ( $subdir ) {
+				return files()->server_path() . '/' . $subdir . '/';
+			}, $blocked );
+
+			return $this->result( 'private_files', 'recommended', __( 'Mail apps can\'t load email fonts and video thumbnails', 'groundhogg' ),
+				$this->paragraphs(
+					/* translators: %s: folders, like /wp-content/uploads/groundhogg/email-fonts/ */
+					sprintf( __( 'The server blocks the files in %s, so emails show their fallback fonts instead of uploaded ones, and video blocks show broken images.', 'groundhogg' ), implode( ', ', $folders ) ),
+					__( 'Those folders are inside the uploads folder, which is private, and have .htaccess files that make their files public. On nginx, which doesn\'t read .htaccess files, use these rules in place of the one that denies the uploads folder, and reload nginx. On Apache, AllowOverride has to let the folders\' .htaccess files change access, AllowOverride All does. Your host can do this for you.', 'groundhogg' )
+				) . $rules
+			);
+		}
+
+		if ( $public === null ) {
+			return $this->result( 'private_files', 'recommended', __( 'Couldn\'t check that private files are protected', 'groundhogg' ), $this->paragraphs(
+				__( 'The site couldn\'t download a test file from its own uploads folder to check whether imports, exports and files uploaded for contacts are protected. Site Health\'s loopback test shows whether the site can make requests to itself.', 'groundhogg' )
+			) );
+		}
+
+		return $this->result( 'private_files', 'critical', __( 'Private files can be downloaded by anyone', 'groundhogg' ),
+			$this->paragraphs(
+				/* translators: %s: the folder, like /wp-content/uploads/groundhogg/ */
+				sprintf( __( 'Anyone who knows or guesses the link to a file in %s can download it. That folder has imports, exports and files uploaded for contacts.', 'groundhogg' ), wp_parse_url( files()->get_base_uploads_url(), PHP_URL_PATH ) . '/' ),
+				__( 'The folder has an .htaccess file that denies access, but the server isn\'t using it. nginx never reads .htaccess files, and on Apache AllowOverride has to allow them.', 'groundhogg' ),
+				__( 'On nginx, add these rules to the site\'s server block and reload nginx. They keep the folder private and let mail apps load email fonts and video thumbnails. Your host can do this for you.', 'groundhogg' )
+			) . $rules
+		);
+	}
+
+	/**
 	 * Safe mode turns off other plugins for whoever turned it on, it's easy to forget about
 	 *
 	 * @return array
@@ -644,6 +707,48 @@ class Site_Health {
 		), [
 			admin_page_url( 'gh_tools', [ 'tab' => 'system' ] ) => __( 'Turn off safe mode', 'groundhogg' ),
 		] );
+	}
+
+	/**
+	 * Whether AI features on the site's own key can work: a provider with a key in Settings › Connectors, and this
+	 * month's limit not used up. Turning them off is a choice, not a problem.
+	 *
+	 * @return array
+	 */
+	public function test_ai() {
+
+		$settings = [ AI\AI::page_url() => __( 'AI settings', 'groundhogg' ) ];
+
+		if ( ! AI\AI::is_enabled() ) {
+			return $this->result( 'ai', 'good', __( 'AI features are turned off', 'groundhogg' ), $this->paragraphs(
+				__( 'AI features that use this site\'s own key are turned off in the settings. An AI assistant people connect themselves keeps working.', 'groundhogg' )
+			), $settings );
+		}
+
+		if ( ! AI\AI::can_generate( AI\Job::TEXT ) ) {
+			return $this->result( 'ai', 'recommended', __( 'AI features need a key for an AI provider', 'groundhogg' ), $this->paragraphs(
+				__( 'Features like writing alt text and subject lines ask an AI provider, using a key the site owner adds in Settings › Connectors. Each request is billed to that key.', 'groundhogg' ),
+				__( 'Add a key for a provider, or turn AI features off in the settings if they\'re not wanted.', 'groundhogg' )
+			), [
+				admin_url( 'options-connectors.php' ) => __( 'Add a key', 'groundhogg' ),
+			] + $settings );
+		}
+
+		if ( AI\AI::limit_reached() ) {
+			return $this->result( 'ai', 'recommended', __( 'AI features are paused for the rest of the month', 'groundhogg' ), $this->paragraphs(
+				sprintf(
+					/* translators: %s: the number of requests allowed a month */
+					__( 'This month\'s limit of %s AI requests is used up. AI features start again on the first of next month, or the limit can be raised in the settings.', 'groundhogg' ),
+					number_format_i18n( AI\AI::get_limit() )
+				)
+			), $settings );
+		}
+
+		return $this->result( 'ai', 'good', __( 'AI features are ready', 'groundhogg' ), $this->paragraphs(
+			AI\AI::can_generate( AI\Job::IMAGE )
+				? __( 'The AI providers this site has keys for can write text and make images.', 'groundhogg' )
+				: __( 'The AI providers this site has keys for can write text. None of them makes images.', 'groundhogg' )
+		) );
 	}
 
 	/**
