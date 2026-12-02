@@ -6,7 +6,7 @@ Donate link: https://groundhogg.io/pricing/
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 4.13
+Stable tag: 4.13.1
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl.md
 
@@ -22,7 +22,7 @@ Groundhogg's **Flow Editor** makes it the most powerful marketing automation too
 
 Create beautiful flows that convert leads into customers! Your customers will thank you.
 
-[youtube https://youtu.be/HID8m2vRi-A]
+[youtube https://youtu.be/7uIARlDkuRA]
 
 Do your business a favor and switch to Groundhogg.
 
@@ -334,6 +334,10 @@ You can report security bugs through the Patchstack Vulnerability Disclosure Pro
 
 == Changelog ==
 
+= 4.13.1 (2026-12-01) =
+* ADDED 12 more email-safe fonts in the email editor: Segoe UI, Helvetica Neue, Cambria, Consolas, Lucida Console, Menlo, Gill Sans, Optima, Baskerville, Didot, Avenir and Franklin Gothic Medium.
+* IMPROVED The built-in email fonts fall back to a similar font when a recipient's device doesn't have the first one, and an uploaded font's fallback is picked from a list that shows each font in itself. Emails saved before get the current fallbacks when they're sent.
+
 = 4.13 (2026-11-30) =
 * ADDED Email variations: an email can have other versions of itself, and each contact gets the one meant for them.
  * A variation is for contacts who speak certain languages, match certain filters, or both. Flows, broadcasts and notifications keep sending the same email.
@@ -370,7 +374,7 @@ You can report security bugs through the Patchstack Vulnerability Disclosure Pro
 * FIXED Messages like the user link notices and a broadcast's "no contacts can receive this" error couldn't be translated.
 * FIXED The Help page's documentation search tagged its links as coming from an AI assistant.
 * SECURITY Through the REST API, a user who could only view items like tags or emails could change or delete them. A request's query now only finds items, and each change is checked against the user's permissions.
-* SECURITY A contact query filtering by activity could inject SQL through the activity type.
+* SECURITY A contact query filtering by activity could inject SQL through the activity type. Credit: Florian Schmidt.
 * SECURITY Admin pages ran internal helpers from a link without a security token, like `?action=import_funnel`, which created an empty flow.
 
 Older versions are in the full changelog on [groundhogg.io](https://groundhogg.io/changelog/).
