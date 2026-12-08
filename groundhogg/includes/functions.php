@@ -241,6 +241,32 @@ function is_groundhogg_io_url( $url ) {
 }
 
 /**
+ * Whether this site is groundhogg.io itself, or one of its subdomains, which run Groundhogg too.
+ * Their links to groundhogg.io are internal links, not visits from someone's install, so they aren't tagged.
+ *
+ * @return bool
+ */
+function is_groundhogg_io_site() {
+	return is_groundhogg_io_url( home_url() ) || is_groundhogg_io_url( site_url() );
+}
+
+/**
+ * Whether a URL points at this site's own host.
+ *
+ * @param string $url
+ *
+ * @return bool
+ */
+function is_own_site_url( $url ) {
+	$host = strtolower( (string) wp_parse_url( (string) $url, PHP_URL_HOST ) );
+
+	return $host && in_array( $host, [
+			strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ),
+			strtolower( (string) wp_parse_url( site_url(), PHP_URL_HOST ) ),
+		], true );
+}
+
+/**
  * Lower case, hyphenated value for a UTM parameter.
  *
  * @param string $value
@@ -304,13 +330,15 @@ function utm_campaign_for_screen() {
  */
 function utm_params( $params, $url ) {
 
-	$params = wp_parse_args( array_filter( $params ), [
+	// groundhogg.io runs Groundhogg too, and its links to itself are internal
+	$params = is_groundhogg_io_site() ? [] : wp_parse_args( array_filter( $params ), [
 		'utm_source' => 'groundhogg-plugin',
 		'utm_medium' => 'wp-admin',
 	] );
 
 	/**
 	 * Filter the UTM parameters added to links to groundhogg.io. Return an empty array to leave links untagged.
+	 * The array is empty on groundhogg.io itself (and its subdomains).
 	 *
 	 * @param array  $params utm_* => value
 	 * @param string $url    the URL being tagged
@@ -321,8 +349,8 @@ function utm_params( $params, $url ) {
 /**
  * Add UTM parameters to a link to groundhogg.io, see docs/utm-links.md.
  *
- * Other hosts are returned unchanged, as are URLs that already carry someone else's utm_source.
- * Parameters already in the URL are kept, except an older scheme of ours, which is replaced.
+ * Other hosts and this site's own links are returned unchanged, as are URLs that already carry someone else's
+ * utm_source. Parameters already in the URL are kept, except an older scheme of ours, which is replaced.
  *
  * @param string $url
  * @param string $content  the placement, e.g. 'upgrade-button'
@@ -333,9 +361,11 @@ function utm_params( $params, $url ) {
  */
 function utm_url( $url, $content = '', $campaign = '', $medium = 'wp-admin' ) {
 
-	if ( ! is_groundhogg_io_url( $url ) ) {
+	if ( ! is_groundhogg_io_url( $url ) || is_own_site_url( $url ) ) {
 		return $url;
 	}
+
+	$original = $url;
 
 	wp_parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $existing );
 
@@ -356,6 +386,11 @@ function utm_url( $url, $content = '', $campaign = '', $medium = 'wp-admin' ) {
 		'utm_campaign' => utm_slug( $campaign ?: utm_campaign_for_screen() ),
 		'utm_content'  => utm_slug( $content ),
 	], $url );
+
+	if ( empty( $params ) ) {
+		// tagging is off, so an older scheme stays as it was too
+		return $original;
+	}
 
 	$params = array_diff_key( array_filter( $params ), $existing );
 
@@ -1453,7 +1488,8 @@ function array_to_atts( $atts ) {
 				$value = esc_attr( trim( is_array( $value ) ? implode( ' ', $value ) : $value ) );
 				break;
 			case 'style':
-				$value = array_to_css( $value );
+				// array_to_css() returns strings as they are
+				$value = esc_attr( array_to_css( $value ) );
 				break;
 			case 'href':
 			case 'action':
@@ -2182,19 +2218,26 @@ function set_utm_parameters( $contact ) {
 
 	$utm = get_cookie( Tracking::UTM_COOKIE );
 
-	if ( ! $utm ) {
+	if ( ! $utm || ! is_string( $utm ) ) {
 		return;
 	}
 
-	$utm = json_decode( $utm, true );
+	// used once, so a later form submit can't write these over newer values from an email click
+	delete_cookie( Tracking::UTM_COOKIE );
 
-	if ( empty( $utm ) ) {
+	// WordPress slashes $_COOKIE, which breaks the JSON
+	$utm = json_decode( wp_unslash( $utm ), true );
+
+	if ( empty( $utm ) || ! is_array( $utm ) ) {
 		return;
 	}
+
+	// The visitor can write the cookie, so only the UTM fields are taken from it
+	$utm = array_intersect_key( $utm, array_flip( Tracking::UTM_KEYS ) );
 
 	// If there is a contact, update their UTM stats to the one provided by the campaign
 	foreach ( $utm as $utm_var => $utm_val ) {
-		if ( ! empty( $utm_val ) ) {
+		if ( is_scalar( $utm_val ) && '' !== (string) $utm_val ) {
 			$contact->update_meta(
 				$utm_var,
 				sanitize_text_field( $utm_val )
@@ -7527,6 +7570,7 @@ function enqueue_email_block_editor_assets( $extra = [] ) {
 		'colorPalette'  => get_option( 'gh_email_editor_color_palette', [] ),
 		'globalFonts'   => get_option( 'gh_email_editor_global_fonts', [] ),
 		'builtInFonts'  => \Groundhogg\Abilities\Emails\Email_Block_Style::FONTS,
+		'fontWeights'   => \Groundhogg\Abilities\Emails\Email_Block_Style::FONT_WEIGHTS,
 		'customFonts'   => Email_Fonts::get(),
 		'canManageFonts' => current_user_can( 'manage_options' ),
 		'siteFonts'     => current_user_can( 'manage_options' ) ? Email_Fonts::site_fonts_for_editor() : [],
@@ -7990,9 +8034,10 @@ function collapse_string( $str, $size = 30 ) {
  * @return bool
  */
 function is_wp_consent_api_active() {
+	// wp_get_consent_type() is '' when no consent plugin has set a type (older versions of the API gave false)
 	return function_exists( 'wp_has_consent' )
 	       && function_exists( 'wp_get_consent_type' )
-	       && wp_get_consent_type() !== false;
+	       && ! empty( wp_get_consent_type() );
 }
 
 /**
@@ -9475,6 +9520,151 @@ function decode_entities_but_markup( string $text ): string {
 }
 
 /**
+ * HTML as the plain text version of an email: the text, with links and images as Markdown links and images
+ *
+ * Bold, italics, strikethrough and code are just their words and headings are just paragraphs, because once that's
+ * Markdown it can't be told apart from text like __init__ or "# of items" to take it out again. Links and images stay
+ * Markdown, which can, and are made readable when the email is sent, once the merge tags in their urls are replaced,
+ * see markdown_to_plain_text(). What isn't shown, like styles, scripts and comments, is left out.
+ *
+ * The editor makes the same from HTML, see __extractPlainText() in email-block-editor.js.
+ *
+ * @see Email_Plain_Text
+ *
+ * @param string $html a whole document or a fragment, like a block's HTML
+ *
+ * @return string
+ */
+function html2plaintext( $html ): string {
+	return Email_Plain_Text::from_html( (string) $html );
+}
+
+/**
+ * The plain text version of an email, which has links and images in Markdown, as text that reads well as it is
+ *
+ * The editor and html2plaintext() keep links and images as Markdown, because the urls can be merge tags until the
+ * email is sent. Someone reading the plain text would see the syntax, and a client that takes the inbox preview from
+ * the plain text shows it.
+ *
+ * - Images are left out. A linked image becomes its link, named by its alt text, unless the alt text says nothing.
+ * - Links become "text (url)", or just the url when the text is the url, or just the text when there's no url.
+ * - Line breaks lose the spaces that made them, entities are decoded (except &lt; and &gt;, see
+ *   decode_entities_but_markup()), and there's never more than one blank line in a row.
+ * - A < that could start a tag is encoded, so the text can't become markup where it's shown as HTML.
+ *
+ * Nothing else is taken for Markdown, so underscores, asterisks and #s in the text stay. Plain text saved before
+ * 4.14 had its bold, italics and headings in Markdown too, see Rebuild_Email_Plain_Text for how that's rebuilt.
+ *
+ * If a pattern fails, like on a line too long for PCRE, that step leaves the text as it was rather than lose it.
+ *
+ * @param string $text
+ *
+ * @return string
+ */
+function markdown_to_plain_text( string $text ): string {
+
+	if ( $text === '' ) {
+		return '';
+	}
+
+	// a preg_*() that failed gives null, and the text it was given is kept
+	$safe = function ( $result, $text ) {
+		return is_string( $result ) ? $result : $text;
+	};
+
+	$text = str_replace( [ "\r\n", "\r" ], "\n", $text );
+
+	// a url, which can have parentheses in it, like tel:1%20(855)%20988-4552. Possessive, so a long one, like an
+	// image's data: uri, doesn't use up the PCRE stack
+	$url_re = '((?:[^()\s]++|\([^()\s]*+\))*+)';
+
+	// alt text that doesn't say what's there, like the editor's default, or that it's a logo, which is decoration
+	$no_alt = function ( $alt ) {
+		$alt = strtolower( trim( $alt ) );
+
+		return $alt === '' || in_array( $alt, [ 'image', 'img', 'photo', 'picture' ], true ) || preg_match( '/\blogo\b/', $alt );
+	};
+
+	// linked images
+	$text = $safe( preg_replace_callback( "/\[!\[([^\]]*)\]\($url_re\)\]\($url_re\)/", function ( $m ) use ( $no_alt ) {
+
+		$alt  = trim( $m[1] );
+		$link = trim( $m[3] );
+
+		if ( $no_alt( $alt ) || $link === '' || $link === '#' ) {
+			return '';
+		}
+
+		return $alt . ' (' . $link . ')';
+	}, $text ), $text );
+
+	// images
+	$text = $safe( preg_replace( "/!\[[^\]]*\]\($url_re\)/", '', $text ), $text );
+
+	// links, keeping the space around the text, so it can't join what's around the link
+	$text = $safe( preg_replace_callback( "/\[([^\[\]]*)\]\($url_re\)/", function ( $m ) {
+
+		preg_match( '/^(\s*)(.*?)(\s*)$/s', $m[1], $parts );
+
+		list( , $before, $label, $after ) = $parts;
+
+		$url = trim( $m[2] );
+
+		// a link to somewhere on the same page, or with a scheme that's no use to someone reading, like javascript:
+		if ( $url === '' || $url[0] === '#' || ( preg_match( '@^([a-z][a-z0-9+.-]*):@i', $url, $scheme ) && ! in_array( strtolower( $scheme[1] ), [ 'http', 'https', 'mailto', 'tel', 'sms' ], true ) ) ) {
+			$url = '';
+		}
+
+		if ( $label === '' ) {
+			return $url === '' ? $before . $after : '';
+		}
+
+		if ( $url === '' ) {
+			return $before . $label . $after;
+		}
+
+		// the text is the address already, like an email address, a phone number or the url, without a mailto:'s ?subject=
+		$bare = rawurldecode( preg_replace( [ '~^(mailto:|tel:|sms:|https?://)~i', '~^([^?]+@[^?]+)\?.*$~' ], [ '', '$1' ], $url ) );
+		$is   = function ( $a, $b ) {
+			return strtolower( untrailingslashit( $a ) ) === strtolower( untrailingslashit( $b ) );
+		};
+
+		if ( $is( $label, $url ) || $is( $label, $bare ) ) {
+			return $before . ( preg_match( '@^(mailto|tel|sms):@i', $url ) ? $label : $url ) . $after;
+		}
+
+		// a phone number written differently than in its link
+		if ( preg_match( '@^(tel|sms):@i', $url ) && preg_replace( '/\D/', '', $label ) === preg_replace( '/\D/', '', $bare ) ) {
+			return $before . $label . $after;
+		}
+
+		return $before . $label . ' (' . $url . ')' . $after;
+	}, $text ), $text );
+
+	$text = rtrim( decode_entities_but_markup( $text ) );
+
+	// the spaces of markdown line breaks, and any others at the end of a line. These are Unicode, so the \xA0 byte of
+	// a non-breaking space in UTF-8 isn't taken for a space by itself, which would leave half a character.
+	$text = $safe( preg_replace( '/\h+$/mu', '', $text ), $text );
+
+	// what a left out image or link leaves at the start of a line: the space before it, or the | between it and
+	// the next link in a menu or social links. An indented list item keeps its indent.
+	$text = $safe( preg_replace( '/^\h*(?:\|\h*)+/mu', '', $text ), $text );
+	$text = $safe( preg_replace( '/(?:\h*\|)+$/mu', '', $text ), $text );
+	$text = $safe( preg_replace( '/\|(?:\h*\|)+/u', '|', $text ), $text );
+	$text = $safe( preg_replace( '/^\h++(?![-*+>]|\d+\.)/mu', '', $text ), $text );
+
+	// what the images that were left out leave behind
+	$text = $safe( preg_replace( "/\n{3,}/", "\n\n", $text ), $text );
+
+	// a < that could start a tag or a comment, like "<img" or "</p" or "<!--", which a link's text that was trimmed
+	// could have joined to what came after it. A < before a space or a number is left as it reads.
+	$text = $safe( preg_replace( '@<(?=[a-z/!?])@i', '&lt;', $text ), $text );
+
+	return trim( $text );
+}
+
+/**
  * Convert a small subset of Markdown to HTML.
  *
  * Supports:
@@ -10200,6 +10390,10 @@ function get_by_dotn($data, $path, $default = null) {
 /**
  * Best-effort detection of staging / dev environments
  *
+ * Only the site itself is judged (constants, the environment type and the site's own address), never the current
+ * request. Cron, loopback, CLI and admin requests must all get the same answer, otherwise a live site's queued email
+ * can be logged instead of sent while the admin screens show nothing wrong.
+ *
  * @return bool
  */
 function is_staging_environment() {
@@ -10209,10 +10403,27 @@ function is_staging_environment() {
 		return (bool) GROUNDHOGG_IS_STAGING;
 	}
 
+	/**
+	 * Filter whether the site is treated as a staging site, in which case marketing and transactional emails are logged
+	 * instead of sent unless outgoing email in staging is allowed. The GROUNDHOGG_IS_STAGING constant overrides this.
+	 *
+	 * @param bool $is_staging whether a staging environment was detected
+	 */
+	return (bool) apply_filters( 'groundhogg/is_staging_environment', detect_staging_environment() );
+}
+
+/**
+ * The detection part of is_staging_environment(), without the constant or the filter
+ *
+ * @return bool
+ */
+function detect_staging_environment() {
+
 	// --- 1. WordPress environment (definitive if set correctly) ---
 	if ( function_exists( 'wp_get_environment_type' ) ) {
 		$env = wp_get_environment_type();
 
+		// not 'local': Local writes it into wp-config.php, and a site built there and moved live can keep it
 		if ( in_array( $env, [ 'staging', 'development' ], true ) ) {
 			return true;
 		}
@@ -10235,31 +10446,62 @@ function is_staging_environment() {
 		return true;
 	}
 
-	// --- 3. Local environments (very safe to assume staging) ---
-    // phpcs:ignore WordPress.Security we're not saving this anywhere
-	$host = $_SERVER['HTTP_HOST'] ?? '';
+	// --- 3. The site's own address, which is the same for every request ---
+	return is_staging_host( wp_parse_url( home_url(), PHP_URL_HOST ) );
+}
 
-	if (
-		$host === 'localhost' ||
-		$host === '127.0.0.1' ||
-		str_contains( $host, '.local' ) ||
-		str_contains( $host, '.test' ) ||
-		str_contains( $host, '.dev' ) ||
-		str_contains( $host, '.localhost' ) ||
-	    str_contains( $host, 'staging.' ) ||
-	    str_contains( $host, 'dev.' ) ||
-        str_contains( $host, 'development.' )
-	) {
+/**
+ * Whether a host name looks like a local or staging site
+ *
+ * Whole labels are matched, never substrings, so mydev.com, testimonials.com and the public .dev TLD don't count.
+ *
+ * - localhost, or a loopback IP (127.x.x.x, ::1)
+ * - a top-level domain reserved for local use: .local, .localhost or .test
+ * - a staging subdomain: one of staging, dev, development, test, sandbox or preview (optionally numbered, like
+ *   staging2) as a label of the subdomain or a hyphenated part of one. So staging.example.com, client.staging.agency.com
+ *   and shop-staging.example.com count, but mystaging.example.com doesn't. Only labels before the last two are
+ *   looked at, so domains like dev.to or test.com don't count. On a two part TLD like .co.uk that makes test.co.uk
+ *   count, which the constant or the filter can override.
+ *
+ * @param string $host a host name, without the scheme or port
+ *
+ * @return bool
+ */
+function is_staging_host( $host ) {
+
+	// [::1] => ::1, and drop the trailing dot of a fully qualified name
+	$host = rtrim( trim( strtolower( trim( (string) $host ) ), '[]' ), '.' );
+
+	if ( $host === '' ) {
+		return false;
+	}
+
+	if ( $host === 'localhost' ) {
 		return true;
 	}
 
-    if ( utils()->location->get_real_ip() === '::1' ){
-        return true;
-    }
+	if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
+		return str_starts_with( $host, '127.' ) || inet_pton( $host ) === inet_pton( '::1' );
+	}
 
-	// --- 4. Heuristic (last resort) ---
-	if ( $host && preg_match( '/(^|\.)((staging|dev|test|sandbox|preview))(\.|$)/i', $host ) ) {
+	$labels = explode( '.', $host );
+
+	// .dev is a public TLD, so it isn't one of these
+	if ( in_array( end( $labels ), [ 'local', 'localhost', 'test' ], true ) ) {
 		return true;
+	}
+
+	if ( $labels[0] === 'www' ) {
+		array_shift( $labels );
+	}
+
+	// the subdomain, without the domain and the TLD
+	foreach ( array_slice( $labels, 0, - 2 ) as $label ) {
+		foreach ( explode( '-', $label ) as $part ) {
+			if ( preg_match( '/^(staging|development|dev|test|sandbox|preview)\d*$/', $part ) ) {
+				return true;
+			}
+		}
 	}
 
 	return false;
@@ -10588,11 +10830,15 @@ function get_page_context(): array {
 
 		$post = get_queried_object();
 
-		$context['type']      = 'singular';
-		$context['id']        = $post->ID;
-		$context['title']     = get_the_title( $post );
-		$context['url']       = get_permalink( $post );
-		$context['post_type'] = $post->post_type;
+		$context['type'] = 'singular';
+
+		// The queried object can be missing even when the conditional tag is true, like when a plugin changes the main query
+		if ( $post instanceof \WP_Post ) {
+			$context['id']        = $post->ID;
+			$context['title']     = get_the_title( $post );
+			$context['url']       = get_permalink( $post );
+			$context['post_type'] = $post->post_type;
+		}
 
 	} elseif ( is_post_type_archive() ) {
 
@@ -10603,18 +10849,24 @@ function get_page_context(): array {
 
 		$term = get_queried_object();
 
-		$context['type']     = 'taxonomy';
-		$context['taxonomy'] = $term->taxonomy;
-		$context['term_id']  = $term->term_id;
-		$context['term']     = $term->name;
+		$context['type'] = 'taxonomy';
+
+		if ( $term instanceof \WP_Term ) {
+			$context['taxonomy'] = $term->taxonomy;
+			$context['term_id']  = $term->term_id;
+			$context['term']     = $term->name;
+		}
 
 	} elseif ( is_author() ) {
 
 		$author = get_queried_object();
 
-		$context['type']      = 'author';
-		$context['author_id'] = $author->ID;
-		$context['title']     = $author->display_name;
+		$context['type'] = 'author';
+
+		if ( $author instanceof \WP_User ) {
+			$context['author_id'] = $author->ID;
+			$context['title']     = $author->display_name;
+		}
 
 	} elseif ( is_search() ) {
 

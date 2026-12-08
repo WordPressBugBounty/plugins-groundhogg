@@ -9,8 +9,8 @@ site's address, the license key, contacts or what's in emails is ever sent.
 
 | File | What's in it |
 |---|---|
-| `includes/telemetry.php` | `Telemetry`: the flag, opting in, the site ID, the envelope, sending, lifecycle events, milestones, the ability counter, the notification. One instance, `Plugin::instance()->stats_collection`. |
-| `includes/telemetry-snapshot.php` | `Telemetry_Snapshot`: builds the weekly snapshot, one method per section. |
+| `includes/telemetry/telemetry.php` | `Telemetry`: the flag, opting in, the site ID, the envelope, sending, lifecycle events, milestones, the ability counter, the notification. One instance, `Plugin::instance()->stats_collection`. |
+| `includes/telemetry/telemetry-snapshot.php` | `Telemetry_Snapshot`: builds the weekly snapshot, one method per section. |
 | `tests/phpunit/unit-tests/includes/class-telemetry-tests.php` | The tests, with the flag on and off. |
 
 ---
@@ -104,8 +104,7 @@ overwrite it:
     filter. InstaWP on any domain is also found by its must-use plugins (`is_instawp_site()`: `0-iwp-*.php`, or a
     must-use plugin authored by InstaWP).
   - Otherwise `wp_get_environment_type()`, except that a production site `is_staging_environment()` spots counts as
-    `staging`. That check looks at the request's host, which a real cron job doesn't have. Demo detection uses
-    `home_url()` instead.
+    `staging`. Both checks go by `home_url()`, never the request, so they work in cron too.
 
 ### Sending
 

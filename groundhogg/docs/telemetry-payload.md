@@ -1,7 +1,7 @@
 # Telemetry payload, schema 2
 
 What an opted-in site sends home, where each field comes from, and what that means for the backend that receives it.
-Built in `includes/telemetry.php` and `includes/telemetry-snapshot.php`, behind a flag that is off until the endpoint is
+Built in `includes/telemetry/telemetry.php` and `includes/telemetry/telemetry-snapshot.php`, behind a flag that is off until the endpoint is
 live (see "Feature flag" below). Schema 1 is the old weekly ping to the CRM, which is still what sites send while the
 flag is off. For how the code works, its hooks, and testing and shipping it, see [telemetry.md](telemetry.md).
 
@@ -96,8 +96,8 @@ Every request has the same envelope. `type` says what kind of message it is.
   `groundhogg/demo_host_suffixes` adds hosts. An InstaWP site on its own domain is found by the must-use plugins
   InstaWP installs (`is_instawp_site()`): files named `0-iwp-*.php`, or any must-use plugin with InstaWP as its
   author. InstaWP also hosts live sites, and those count as demo too.
-- **Otherwise** `wp_get_environment_type()`, except that a site `is_staging_environment()` detects (host signals,
-  staging subdomains, `GROUNDHOGG_IS_STAGING`) reports `staging` even when WordPress says `production`.
+- **Otherwise** `wp_get_environment_type()`, except that a site `is_staging_environment()` detects (hosting
+  platform signals, a local or staging `home_url()` host, `GROUNDHOGG_IS_STAGING`) reports `staging` even when WordPress says `production`.
 
 Demo sites matter on their own: hundreds of demo sites were handed out over the years, and sandbox sites are mostly
 people trying a plugin. Counted as production, both would inflate active installs and drag down retention.
@@ -259,8 +259,8 @@ with its own counts, e.g. orders tracked or courses linked. Each add-on owns its
 
 ## In the plugin
 
-Built in `includes/telemetry.php` (`Telemetry`: identity, sending, lifecycle, the notice) and
-`includes/telemetry-snapshot.php` (`Telemetry_Snapshot`: the sections).
+Built in `includes/telemetry/telemetry.php` (`Telemetry`: identity, sending, lifecycle, the notice) and
+`includes/telemetry/telemetry-snapshot.php` (`Telemetry_Snapshot`: the sections).
 
 - **Sending.** Everything goes to `Telemetry::ENDPOINT`. Override it with the `GROUNDHOGG_TELEMETRY_URL` constant or
   the `groundhogg/telemetry/endpoint` filter. It's sent with `wp_remote_post()`, not `remote_post_json()`, because

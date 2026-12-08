@@ -40,6 +40,7 @@ Colors are hex (`#1e73be`), or `palette:N` for this site's palette colors. Specs
 
 - `advancedStyle`: the block's box. `padding` (a number for every side, `"10px 20px"`, or `{top, right, bottom, left}`; 5 by default), `backgroundColor`, `borderStyle` (`solid`, `dashed`...), `borderColor`, `borderWidth`, `borderRadius`.
 - `hide_on_mobile`, `hide_on_desktop`, `hide_in_plain`, `hide_in_browser`: true to hide it there.
+- `include_condition`: show the block only to contacts in this segment, which takes the same filters as `search-contacts`, like `{"tags_include": ["customer"]}`. `exclude_condition` hides it from contacts in a segment. Blocks read back from an email have these as `include_filters`/`exclude_filters` and `filters_enabled` instead; pass those back unchanged to keep filters made in the editor.
 - `css`: custom CSS for the block, where `selector` stands for the block, like `selector p { letter-spacing: 1px; }`.
 
 Font settings (`p`, `fontStyle`, `style`...) are objects of `fontSize` (pixels), `fontFamily`, `fontWeight`, `lineHeight`, `fontStyle` (`normal`, `italic`), `textTransform` and `color`. `fontFamily` is one of the editor's fonts ({{email_fonts}}), each written with fallbacks for mail apps that don't have it, or a font uploaded on this site (see "This site's design"); others become Arial. `use` takes the name of one of the site's global fonts instead.
@@ -98,7 +99,7 @@ Don't read or rewrite the whole email to change part of it. Use `edit-email`, wh
 - `replace_text` is the cheapest change. It must match exactly once (give `block` to narrow it down, or `all: true`), and it matches the HTML as written, so text split by tags like `<strong>` won't match.
 - To change a block's settings, get its spec (`view: "specs"`, `blocks: [id]`), change it, and `replace` the block with it, keeping its id.
 - `add` and `replace` take new blocks as `blocks` (specs). `add` and `move` take `at`: `{"after": id}`, `{"before": id}`, `{"in": id, "column": 0}` for a column of a columns block, or `{"position": "start"}` / `{"position": "end"}`.
-- `set_content` replaces the HTML inside a block's `<td>` as it is, without styling it. `set_props` changes settings in a block's comment that are read when the email is sent, like a global block's `templateId`.
+- `set_content` replaces the HTML inside a block's `<td>` as it is, without styling it. `set_props` changes settings in a block's comment that are read when the email is sent, like a global block's `templateId`. On a `video` block it also changes the thumbnail: give it `url`, `thumbnail`, `playButton`, `progressBar` or `darken` and the thumbnail is made again (a new `url` gets that video's title too).
 - Use `dry_run: true` to check a change without saving it.
 
 The result lists the blocks that changed and the new `version` for the next call. Use `update-email-template` for the subject, preview text, sender, status and other settings.
@@ -136,6 +137,8 @@ To translate an email:
 6. Check it with `send-test-email` on the variation, then make it ready with `update-email-template` and `status: "ready"`. A draft variation is never sent.
 
 The strings don't cover global blocks or dynamic blocks like posts and shortcodes, so `get-email-strings` and `set-email-strings` list those under `not_translated`: when you say a translation is done, name each one and its `note` as left to check by hand, rather than calling the email fully translated.
+
+On a site that runs WPML with String Translation, the person may want WPML to translate emails along with the rest of the site, with its automatic translation, glossary and credits. Ask before translating yourself. They send an email to WPML from the editor's Variations panel ("Translate with WPML"), and bring WPML's translation into a version with "Get from WPML".
 
 Keeping translations up to date: after the original email changes, `get-email-strings` with `needs_translation: true` on a variation lists only what to translate again (`status: "changed"`, with the new `source`), and `missing` lists text in blocks the email has that the variation doesn't; add those blocks to the variation with `edit-email`. `set-email-strings` says how many are `left_to_translate`.
 

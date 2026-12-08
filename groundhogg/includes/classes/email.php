@@ -113,7 +113,8 @@ class Email extends Base_Object_With_Meta {
 			$this->title = $subject;
 		}
 
-		$this->is_template = boolval( $this->is_template );
+		// Preview data can come without the column, and reading it as a property would look for is_template() instead
+		$this->is_template = ! empty( $this->data['is_template'] );
 
 		// Maybe update from the meta message type
 		if ( ! isset_not_empty( $this->data, 'message_type' ) ) {
@@ -286,16 +287,43 @@ class Email extends Base_Object_With_Meta {
 		// content (it's a bare URL, not a link, hence the rename).
 		$content = str_replace( [ '#unsubscribe_link#', '#unsubscribe_url#' ], $this->get_unsubscribe_link(), $content );
 
-		// Fix markdown line breaks
-		$content = preg_replace( '/(?<=[^\\S])\h\\n/', "  \n", $content );
-
 		// Tracking must be enabled and there must be a valid event to track with
 //		if ( ! is_option_enabled( 'gh_disable_click_tracking' ) && $this->event && $this->event->exists() ) {
 //			$content = $this->convert_to_tracking_links( $content, 'plain' );
 //		}
 
 		// Re-strip
-		return $this->strip_html_tags( $content );
+		$content = $this->strip_html_tags( $content );
+
+		/**
+		 * Whether the Markdown links and images in the plain text are turned into text that reads well as it is
+		 *
+		 * @see markdown_to_plain_text()
+		 *
+		 * @param bool  $readable
+		 * @param Email $email
+		 */
+		if ( apply_filters( 'groundhogg/email/readable_plain_text', true, $this ) ) {
+			$content = markdown_to_plain_text( $content );
+		} else {
+			// Fix markdown line breaks
+			$content = preg_replace( '/(?<=[^\\S])\h\\n/', "  \n", $content );
+		}
+
+		// Lead with the preheader. Some clients take the inbox preview from the plain text part
+		// (for example when a sending service rebuilds the MIME tree around the HTML), and
+		// without this they show the Markdown of whatever comes first, usually a logo image.
+		// &lt; and &gt; stay encoded, like in the rest of the plain text, see decode_entities_but_markup()
+		$pre_header = trim( decode_entities_but_markup( wp_strip_all_tags( $this->get_merged_pre_header() ) ) );
+
+		// not when the content already opens with it, as its own line
+		$first_line = trim( strtok( ltrim( $content ), "\n" ) ?: '' );
+
+		if ( $pre_header && apply_filters( 'groundhogg/email/plain_text_pre_header', true, $this ) && $first_line !== $pre_header ) {
+			$content = $pre_header . "\n\n" . ltrim( $content );
+		}
+
+		return $content;
 	}
 
 	/**
@@ -316,7 +344,7 @@ class Email extends Base_Object_With_Meta {
 	 * @return bool
 	 */
 	public function is_template() {
-		return (bool) $this->is_template;
+		return ! empty( $this->data['is_template'] );
 	}
 
 	/**
@@ -648,6 +676,25 @@ class Email extends Base_Object_With_Meta {
 		$subject = do_replacements( $this->get_subject_line(), $this->get_contact() );
 
 		return apply_filters( 'groundhogg/email/subject', $subject, $this, $this->get_contact() );
+	}
+
+	/**
+	 * The subject line as it goes in the Subject header.
+	 *
+	 * Merge tags return text that's safe to print in HTML, so a post title like "Tom & Jerry's"
+	 * comes back as "Tom &amp; Jerry&#8217;s". The Subject header is plain text and inboxes show
+	 * those entities as written, so they're decoded here. Line breaks are removed because an
+	 * entity like &#10; would otherwise decode to one inside a header.
+	 *
+	 * Don't print this in HTML without escaping it.
+	 *
+	 * @return string
+	 */
+	public function get_subject_header() {
+
+		$subject = html_entity_decode( $this->get_merged_subject_line(), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+		return trim( preg_replace( '/[\r\n]+/', ' ', $subject ) );
 	}
 
 	/**
@@ -1573,7 +1620,7 @@ class Email extends Base_Object_With_Meta {
 
 		$content = $this->build();
 		$to      = $this->get_to_address();
-		$subject = $this->get_merged_subject_line();
+		$subject = $this->get_subject_header();
 		$headers = $this->get_headers();
 
 		do_action_ref_array( 'groundhogg/email/before_send', [ $this, &$to, &$subject, &$content, &$headers ] );
@@ -1678,6 +1725,26 @@ class Email extends Base_Object_With_Meta {
 			),
 			'',
 			$text );
+
+		// links keep where they go, as markdown links like the rest of the plain text, see markdown_to_plain_text()
+		// The href is a whole attribute, not the end of one like data-href, quoted or not, and a > in a quoted
+		// attribute doesn't end the tag.
+		$attrs = '(?:[^>"\']|"[^"]*+"|\'[^\']*+\')*?';
+		$links = preg_replace_callback( '@<a\s' . $attrs . '(?<![\w-])href\s*=\s*(?:"([^"]*+)"|\'([^\']*+)\'|([^\s"\'>]++))' . $attrs . '>(.*?)</a>@siu', function ( $m ) {
+			$label = trim( preg_replace( '/\s+/u', ' ', wp_strip_all_tags( $m[4] ) ) );
+			$label = str_replace( [ '[', ']' ], [ '(', ')' ], $label );
+			$href  = trim( $m[1] . $m[2] . $m[3] );
+
+			// spaces and unbalanced parentheses would end the markdown link early
+			$href = str_replace( [ ' ', '(', ')' ], [ '%20', '%28', '%29' ], $href );
+
+			return '[' . $label . '](' . $href . ')';
+		}, $text );
+
+		// when the pattern fails, the links are stripped like the other tags
+		$text = is_string( $links ) ? $links : $text;
+
+		$text = preg_replace( '@<br\s*/?>@iu', "\n", $text );
 
 		// replace certain steps with a line-break
 		$text = preg_replace(

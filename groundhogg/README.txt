@@ -6,7 +6,7 @@ Donate link: https://groundhogg.io/pricing/
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 4.13.1
+Stable tag: 4.14
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl.md
 
@@ -334,47 +334,29 @@ You can report security bugs through the Patchstack Vulnerability Disclosure Pro
 
 == Changelog ==
 
-= 4.13.1 (2026-12-01) =
-* ADDED 12 more email-safe fonts in the email editor: Segoe UI, Helvetica Neue, Cambria, Consolas, Lucida Console, Menlo, Gill Sans, Optima, Baskerville, Didot, Avenir and Franklin Gothic Medium.
-* IMPROVED The built-in email fonts fall back to a similar font when a recipient's device doesn't have the first one, and an uploaded font's fallback is picked from a list that shows each font in itself. Emails saved before get the current fallbacks when they're sent.
-
-= 4.13 (2026-11-30) =
-* ADDED Email variations: an email can have other versions of itself, and each contact gets the one meant for them.
- * A variation is for contacts who speak certain languages, match certain filters, or both. Flows, broadcasts and notifications keep sending the same email.
- * Contact languages come from WPML, Polylang or TranslatePress, the page a form was filled in on, or the contact's own choice on the preferences page.
- * Contacts get the closest language there is, like `fr_FR` for `fr_CA`, and the email's footer and the preferences pages are in that language too.
- * The Variations panel shows what's left to translate in each version, and can translate one with AI, HTML blocks and video alt text included, keeping bold, links and other formatting.
- * Opens, clicks and the browser view are tracked for the version that was sent, reports and segments include every version, and copying, exporting, importing or deleting an email takes its variations with it.
-* ADDED A/B testing for emails and broadcasts.
- * Add a test version from an email's Variations panel, see how each version did and how sure the result is, then pick the winner, which everyone gets from then on.
- * A broadcast can test on a sample of its audience first. Choose how big a sample, how long to wait, and clicks or opens, and the version that did best goes to everyone else.
-* ADDED Custom fonts for emails: upload font files in the email editor's settings, or add your theme's and the Font Library's from "Fonts on this site". They're served from your own site, so no recipient details go to a font service, and classic Outlook shows the fallback font.
-* ADDED AI features that run on the site's own AI provider key, from Settings › Connectors in WordPress 7.0.
- * Image alt text in the email editor, and subject line and preview text ideas from what the email says.
- * Contact summaries above a contact's tags: hot, warm or cold and why, interests and a next step.
- * An off switch, a monthly request limit, a Usage tab, and a `use_ai` capability for administrators and marketers.
-* ADDED An AI page for everything AI, with the AI assistant connection from Tools and the AI features from Settings. Links to the old tabs redirect.
-* ADDED AI assistants can read a contact's history in one call and save a summary on the record, create and translate email variations, run A/B tests and pick the winner, set a contact's language, and add the site's fonts to emails.
-* TWEAKED Tags and campaigns are edited in a sidebar beside their tables, and the contact quick edit opens in the same sidebar everywhere.
-* TWEAKED The AI Agent action shows in the flow editor without Advanced Features, as a paid feature, except on white labeled sites.
-* TWEAKED Email fonts and video thumbnails are served from public folders in the plugin's uploads folder. The update copies existing thumbnails and keeps the old ones for emails already sent.
-* TWEAKED Site Health checks that the uploads folder really is private, warns when the server blocks email fonts and video thumbnails, and shows the nginx rules to use.
-* TWEAKED Read-only and disabled fields look that way in the admin themes.
-* FIXED Overlapping queue runs could add a finished event to the event history twice, doubling a broadcast's sent count. Sent counts now count contacts, and Remove duplicates in Tools › Misc clears the extra copies.
-* FIXED The flow editor said a flow had changed when a step had only saved its own run data, like a counter.
-* FIXED The locale segment filter didn't match `en_US` and broke outside the admin. Contacts without a language now count as the site's default language.
-* FIXED Plain text emails turned accented letters and other scripts into HTML entities.
-* FIXED A border set per side came out different in the sent email than in the editor.
-* FIXED Images, videos and buttons an AI assistant gave rounded corners came out square.
-* FIXED Tooltips could be clipped by their container or run wider than the screen.
-* FIXED Saving a campaign fired `groundhogg/admin/tags/edit` with the campaign's ID, and tag rows had `id="0"`.
-* FIXED Contact exports wrote "No" in fields a contact never had a value for, like Street Address 2, Birthday and the UTM fields, and put a thousands separator in large contact IDs.
-* FIXED Tools showed Export All Contacts or Import New List on a blank page to users who can't export or import contacts. A tab you can't open now shows the first tab you can.
-* FIXED PHP 8.4 deprecation notices, one per row, when importing or exporting contacts as CSV.
-* FIXED Messages like the user link notices and a broadcast's "no contacts can receive this" error couldn't be translated.
-* FIXED The Help page's documentation search tagged its links as coming from an AI assistant.
-* SECURITY Through the REST API, a user who could only view items like tags or emails could change or delete them. A request's query now only finds items, and each change is checked against the user's permissions.
-* SECURITY A contact query filtering by activity could inject SQL through the activity type. Credit: Florian Schmidt.
-* SECURITY Admin pages ran internal helpers from a link without a security token, like `?action=import_funnel`, which created an empty flow.
+= 4.14 (2026-12-08) =
+* ADDED Translate emails with WPML: send an email to WPML from the Variations panel to translate it in Translation Management, then "Get from WPML" brings the translations into its language versions. Needs WPML String Translation.
+* ADDED AI assistants can save a group of contacts as a saved search, like customers who opened an email in the last 30 days, to use later for a broadcast or a flow, and can rename one or change its filters. They can also show an email block only to some contacts, described like a contact search.
+* TWEAKED The email editor's header says when the open email is a language version, like "French (France) version", or an A/B test version.
+* TWEAKED The email editor offers every font weight from 100 to 900. Weights like 800 showed as 300.
+* TWEAKED An email's plain text version reads as text instead of Markdown. Inboxes that preview the plain text showed the Markdown of the first block, usually a linked logo.
+ * It starts with the preheader, links read as "text (url)", and bold, italics and headings are just their words, including in merge tags that give HTML.
+ * For emails written in HTML it leaves out styles, scripts and Outlook's conditional comments, and table columns start on their own lines.
+ * The preferences and email archive link emails get a plain text version too, and merge tag links like `{unsubscribe_link}` work in the plain text of emails built by AI assistants.
+ * The plain text of existing emails is updated in the background.
+* FIXED Subject lines showed codes like `&amp;` and `&#8217;` in the inbox when a merge tag's value, like a post title, had an ampersand or apostrophe.
+* FIXED Saving an email broke a block whose settings had a double quote in them, like a video title in quotes, so the block showed up in the email as text. Saving also changed `--` and `>` in settings like a block's custom CSS.
+* FIXED Since 4.13.1, emails built with blocks lost their base font, and the subject and preview text above an email's browser view showed in the browser's default font.
+* FIXED A block's contact filters showed as off in the email editor when an AI assistant set them, and switching them off didn't stop them from hiding the block when the email was sent.
+* FIXED In the plain text version of emails an AI assistant built, links with a merge tag for their address, like `{unsubscribe_link}`, didn't work.
+* FIXED When an AI assistant changed a video block's play button, progress bar or link, the email kept the old thumbnail.
+* FIXED AI assistants were told an active flow had no unpublished changes while a draft was waiting to be published.
+* FIXED Dynamic blocks from add-ons could request their preview over and over in the email editor on a slow server.
+* FIXED PHP warnings and notices on category, tag and author pages for a missing term or author, during update checks when the store sent no version for an extension, and when previewing an email or its merge tags in the email editor.
+* FIXED A live site could log its scheduled emails instead of sending them when cron reached it through `localhost` or `::1`. Staging is now judged from the site's own address: a staging word anywhere in the subdomain, like `shop-staging.example.com`, counts, while names like `mydev.com`, any `.dev` domain and Local's `local` environment type don't. System Info also shows its staging lines with their labels again.
+* FIXED Updating to 4.13, activating an add-on, reactivating Groundhogg or running a reset gave roles back capabilities that had been taken away, like seeing contacts' personal information or importing and exporting contacts. Roles now only get their defaults when they have none of them yet. If you changed a role's capabilities before 4.13, check them again.
+* FIXED With the WP Consent API plugin installed but no consent banner plugin, tracking ignored the consent cookie setting and assumed consent.
+* FIXED UTM parameters in a link weren't saved to the contact, and a form could write an older campaign from a visitor's cookie over a newer one.
+* SECURITY Hardened the output of the `{posts}` merge tag. Credit: AndrewN, via Patchstack.
 
 Older versions are in the full changelog on [groundhogg.io](https://groundhogg.io/changelog/).

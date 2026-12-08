@@ -175,8 +175,20 @@ abstract class Roles {
 	}
 
 	/**
-	 * Add new capabilities
-	 * it is advised that any custom roles have been added before calling this function.
+	 * Give each role its default capabilities, but only a role that has none of them yet. This runs on every
+	 * activation, of core or of any add-on, and on a reset, so a role that has any of them, even set to false, has
+	 * been set up before and is left as it is. Otherwise every capability a site took away from a role, like
+	 * view_contact_pii, would come back. A capability added in an update is granted by that update.
+	 *
+	 * Known gaps, both rare:
+	 * - A role that had every one of a class's capabilities taken away looks like one that was never set up, so it
+	 *   gets them all back on the next activation. WP_Role::remove_cap() and role editors unset the key rather than
+	 *   set it to false, so there's nothing to tell them apart. An add-on's class has only a few capabilities, so that
+	 *   is likelier there than for core's.
+	 * - Old updates that called this to add a new capability to roles that already had others, like core 2.7.10 and
+	 *   Pipeline 3.0, now add nothing on a site that jumps straight from before them.
+	 *
+	 * It is advised that any custom roles have been added before calling this function.
 	 *
 	 * @return void
 	 * @global \WP_Roles $wp_roles
@@ -194,6 +206,13 @@ abstract class Roles {
 			if ( method_exists( $this, "get_{$role}_caps" ) ) {
 
 				$caps = call_user_func( [ $this, "get_{$role}_caps" ] );
+
+				$has = $wp_roles->roles[ $role ]['capabilities'] ?? [];
+
+				// the role was set up before, keep what the site did with it
+				if ( ! empty( array_intersect_key( (array) $has, array_flip( $caps ) ) ) ) {
+					continue;
+				}
 
 				foreach ( $caps as $cap ) {
 

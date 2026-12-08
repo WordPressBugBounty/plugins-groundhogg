@@ -100,6 +100,8 @@
     globalFonts = [],
     // The editor's own fonts, from Email_Block_Style::FONTS. Uploaded fonts (CustomFonts) are added to these in fonts.
     builtInFonts = [ 'Arial, sans-serif' ],
+    // From Email_Block_Style::FONT_WEIGHTS
+    fontWeights = [ '400', 'normal', 'bold' ],
     customFonts = [],
     canManageFonts = false,
     siteFonts = [],
@@ -113,18 +115,6 @@
   const { TokenList } = Groundhogg
 
   improveTinyMCE({})
-
-  let fontWeights = [
-    '300',
-    '400',
-    '500',
-    '600',
-    '700',
-    'normal',
-    'bold',
-    'bolder',
-  ]
-
 
   const removeQuotes = data => {
     return data.replaceAll(/"|'|(&quot;)/g, '')
@@ -1476,8 +1466,55 @@
     return __extractPlainText(doc.body)
   }
 
+  // elements whose contents aren't shown
+  const PLAIN_TEXT_HIDDEN = [
+    'head',
+    'title',
+    'style',
+    'script',
+    'noscript',
+    'template',
+    'object',
+    'embed',
+    'noembed',
+    'iframe',
+  ]
+
+  // elements that start on a new line, unless they come first, so the columns of a layout table don't run together
+  const PLAIN_TEXT_BLOCKS = [
+    'div',
+    'table',
+    'thead',
+    'tbody',
+    'tfoot',
+    'tr',
+    'td',
+    'th',
+    'blockquote',
+    'center',
+    'section',
+    'article',
+    'header',
+    'footer',
+    'aside',
+    'nav',
+    'main',
+    'figure',
+    'figcaption',
+    'address',
+    'pre',
+    'dl',
+    'dt',
+    'dd',
+  ]
+
   /**
    * Parse HTML content to make better plain text emails
+   *
+   * Bold, italics, strikethrough and code are just their words, and headings just paragraphs: once that's Markdown it
+   * can't be told apart from text like __init__ or "# of items". Links and images stay Markdown, and are made readable
+   * when the email is sent, once the merge tags in their urls are replaced. What isn't shown, like styles, scripts and
+   * comments, is left out. The same as Email_Plain_Text in PHP, which html2plaintext() uses.
    *
    * @param node
    * @return {string|*}
@@ -1499,6 +1536,10 @@
     else if (node.nodeType === Node.ELEMENT_NODE) {
       const tagName = node.tagName.toLowerCase()
 
+      if (PLAIN_TEXT_HIDDEN.includes(tagName)) {
+        return ''
+      }
+
       let text = ''
       let index = Array.from(node.parentNode.childNodes).
         filter(node => node.nodeType === Node.ELEMENT_NODE).
@@ -1509,15 +1550,16 @@
       }
 
       if (tagName === 'a') {
-        return `[${ text }](${ node.getAttribute('href') })`
+        return `[${ text }](${ node.getAttribute('href') ?? '' })`
       }
 
       if (tagName === 'br') {
-        return '  \n'
+        return '\n'
       }
 
       if (tagName === 'img') {
-        return `![${ node.alt || 'image' }](${ node.src })`
+        // the src as written, not made absolute, which would put the editor's url in front of a merge tag
+        return `![${ node.alt || 'image' }](${ node.getAttribute('src') ?? '' })`
       }
 
       if (tagName === 'li') {
@@ -1530,13 +1572,6 @@
       }
 
       if ([
-        'del',
-        'strike',
-      ].includes(tagName)) {
-        return `~~${ text }~~`
-      }
-
-      if ([
         'p',
         'h1',
         'h2',
@@ -1545,33 +1580,21 @@
         'h5',
         'h6',
       ].includes(tagName)) {
-        let headingPrefix = '#'.repeat(parseInt(tagName.substr(1)))
-        if (headingPrefix) {
-          headingPrefix += ' '
-        }
-        return `${ index > 0 ? '\n\n' : '\n' }${ headingPrefix }${ text }`
-      }
-
-      if (tagName === 'b' || tagName === 'strong') {
-        return `__${ text }__`
-      }
-
-      if (tagName === 'i' || tagName === 'em') {
-        return `*${ text }*`
+        return `${ index > 0 ? '\n\n' : '\n' }${ text }`
       }
 
       if (tagName === 'hr') {
         return '\n---'
       }
 
-      if (tagName === 'code') {
-        return `\`${ text }\``
-      }
-
       if ([
         'ul',
         'ol',
       ].includes(tagName) && index > 0) {
+        return `\n${ text }`
+      }
+
+      if (PLAIN_TEXT_BLOCKS.includes(tagName) && index > 0) {
         return `\n${ text }`
       }
 
@@ -2854,7 +2877,18 @@
     }
 
     /**
+     * Cache keys with a block-preview request in progress
+     *
+     * @type {Set<string>}
+     */
+    const inFlight = new Set()
+
+    /**
      * Gets the dynamic content from the API
+     *
+     * The debouncer is shared by every block of this type, so a later call replaces an earlier block's
+     * pending fetch. That block is fetched on a later pass: morphContent() re-renders after each fetch,
+     * which calls DynamicContent() again for every block still uncached.
      *
      * @param block
      */
@@ -2862,24 +2896,42 @@
 
       let cacheKey = generateCacheKey(block)
 
-      // don't if already has data in the cache
-      if (dynamicContentCache.has(cacheKey)) {
+      // don't if already has data in the cache, or a request for it is already running
+      if (dynamicContentCache.has(cacheKey) || inFlight.has(cacheKey)) {
         return
       }
 
-      setIsGeneratingHTML(true)
-      let blockContent = renderBlocksHTML([block])
-      setIsGeneratingHTML(false)
+      inFlight.add(cacheKey)
 
-      let { content = '' } = await post(`${ EmailsStore.route }/block-preview/`, {
-        html: blockContent,
-      })
+      try {
 
-      // extract rendered content from within wrapper <td>.
-      content = Div({}, content).querySelector(`td#b-${ block.id }`).innerHTML
-      content = parseContent(content, block)
-      dynamicContentCache.set(block.id, content)
-      dynamicContentCache.set(cacheKey, content)
+        let blockContent
+
+        let wasGenerating = isGeneratingHTML()
+        setIsGeneratingHTML(true)
+
+        try {
+          blockContent = renderBlocksHTML([block])
+        }
+        finally {
+          setIsGeneratingHTML(wasGenerating)
+        }
+
+        let { content = '' } = await post(`${ EmailsStore.route }/block-preview/`, {
+          html: blockContent,
+        })
+
+        // extract rendered content from within wrapper <td>.
+        content = Div({}, content).querySelector(`td#b-${ block.id }`).innerHTML
+        content = parseContent(content, block)
+        dynamicContentCache.set(block.id, content)
+        dynamicContentCache.set(cacheKey, content)
+      }
+      finally {
+        // cleared even on failure so the block can be fetched again on a later render
+        inFlight.delete(cacheKey)
+      }
+
       morphContent()
     }, 1000)
 
@@ -2897,8 +2949,11 @@
         return parseContent(dynamicContentCache.get(cacheKey), block)
       }
 
-      // fetch the dynamic content
-      fetchDynamicContent(block)
+      // fetch the dynamic content, but never while generating HTML: fetchDynamicContent() renders the block's
+      // html() itself, and an html() that calls DynamicContent() would queue the next request from inside this one
+      if (!isGeneratingHTML()) {
+        fetchDynamicContent(block)
+      }
 
       // use most recent cached value instead
       return Div({
@@ -3337,7 +3392,8 @@
       props[prop] = block[prop]
     }
 
-    return JSON.stringify(props)
+    // < and > only appear inside strings, escaped they can't end the comment early (-->), like block_comment_json() in PHP
+    return JSON.stringify(props).replaceAll('<', '\\u003C').replaceAll('>', '\\u003E')
   }
 
   /**
@@ -5060,6 +5116,95 @@
   }
 
   /**
+   * On a site with WPML String Translation: send the email to WPML to translate, then get WPML's translation into a
+   * version in another language. The open email is reloaded after a translation, since it's saved to it.
+   *
+   * @param {Object}   variation
+   * @param {Function} morph
+   * @return {HTMLElement|null}
+   */
+  const WPMLTranslateLine = (variation, morph) => {
+
+    const { wpml = null } = VariationsState.data || {}
+
+    if (!wpml || !variation.locale) {
+      return null
+    }
+
+    const isOpen = variation.id === getEmail().ID
+    const action = wpml.sent ? 'pull' : 'send'
+
+    const run = e => {
+
+      // the translation is saved to the email, and reloading it would lose unsaved changes
+      if (isOpen && State.hasChanges) {
+        dialog({
+          type   : 'error',
+          message: __('Save your changes first, the translation is saved to this email.', 'groundhogg'),
+        })
+        return
+      }
+
+      const button = e.currentTarget
+      button.disabled = true
+      button.classList.add('loading-dots')
+
+      post(`${ EmailsStore.route }/${ variation.id }/variations/wpml`, { action }).then(({ result = {}, data }) => {
+
+        if (action === 'send') {
+          dialog({
+            message: __('Sent to WPML. Translate it in WPML\'s Translation Management, then come back and click "Get from WPML".', 'groundhogg'),
+          })
+        }
+        else if (result.translated && isOpen) {
+          window.location.reload()
+          return
+        }
+        else {
+          const { translated = 0, waiting = 0, skipped = [] } = result
+
+          dialog({
+            message: [
+              translated
+                // translators: %d: how many pieces of text came from WPML
+                ? sprintf(_n('Got %d string from WPML.', 'Got %d strings from WPML.', translated, 'groundhogg'), translated)
+                : __('WPML hasn\'t translated anything new for this language yet.', 'groundhogg'),
+              waiting
+                // translators: %d: how many pieces of text WPML hasn't translated
+                ? sprintf(_n('%d isn\'t translated in WPML yet.', '%d aren\'t translated in WPML yet.', waiting, 'groundhogg'), waiting)
+                : '',
+              skipped.length
+                // translators: %d: how many pieces of text were left out
+                ? sprintf(_n('%d was left out because its formatting, links or merge tags changed in translation.', '%d were left out because their formatting, links or merge tags changed in translation.', skipped.length, 'groundhogg'), skipped.length)
+                : '',
+            ].filter(Boolean).join(' '),
+          })
+        }
+
+        if (data) {
+          VariationsState.set({ data })
+        }
+
+        morph()
+      }).catch(err => {
+        dialog({ type: 'error', message: escHTML(err.message) })
+        morph()
+      })
+    }
+
+    return Div({ className: 'display-flex gap-5 align-center space-between' }, [
+      wpml.sent
+        ? An({ href: wpml.manage_url, target: '_blank', className: 'gh-text small' }, __('Open WPML', 'groundhogg'))
+        : Span({ className: 'gh-text small' }, __('With the site\'s WPML setup', 'groundhogg')),
+      Button({
+        id       : `wpml-variation-${ variation.id }`,
+        className: 'gh-button secondary small',
+        onClick  : run,
+      }, wpml.sent ? __('Get from WPML', 'groundhogg') : __('Translate with WPML', 'groundhogg')),
+    ])
+  }
+
+  /**
    * The Translate button of a variation, when the site's AI can translate. The open email is reloaded after, since
    * the translation is saved to it.
    *
@@ -5293,6 +5438,7 @@
               TranslateVariationButton(variation, morph),
             ]) : null,
             NotTranslatedLine(variation),
+            WPMLTranslateLine(variation, morph),
           ])
 
           if (is_variation) {
@@ -6569,6 +6715,48 @@
       ])
   }
 
+  /**
+   * A language's name in the admin's own language, like "French (France)" for fr_FR
+   *
+   * @param {string} locale
+   * @return {string}
+   */
+  const languageName = locale => {
+    try {
+      return new Intl.DisplayNames([document.documentElement.lang || 'en'], { type: 'language' }).of(locale.replace('_', '-'))
+    }
+    catch (e) {
+      return locale
+    }
+  }
+
+  // When the open email is a version of another one, says which kind, so it's not mistaken for the email itself
+  const VersionPill = () => {
+
+    if (!parseInt(getEmailData().parent_id)) {
+      return null
+    }
+
+    const { variation_kind: kind = '', variation_locale: locale = '' } = getEmailMeta() || {}
+
+    let label = __('Version', 'groundhogg')
+
+    if (kind === 'test') {
+      label = __('A/B test version', 'groundhogg')
+    }
+    else if (locale) {
+      // translators: %s: a language, like French (France)
+      label = sprintf(__('%s version', 'groundhogg'), languageName(locale))
+    }
+
+    return Span({
+      className: 'pill version-pill',
+      title    : kind === 'test'
+        ? __('This is a test version of another email. Some of the contacts it\'s sent to get this version instead.', 'groundhogg')
+        : __('This is a version of another email. Contacts in its audience get it instead of the original.', 'groundhogg'),
+    }, escHTML(label))
+  }
+
   const Title = () => {
 
     const { isEditingTitle = false } = getState()
@@ -6612,7 +6800,7 @@
     else {
 
       title = Fragment([
-        __('Now editing '),
+        Span({ className: 'admin-title-label' }, __('Now editing ')),
         Span({
             className: 'admin-title',
             id       : 'admin-title',
@@ -6621,7 +6809,7 @@
             },
           },
           getEmailData().title || '_'.repeat(20)),
-
+        VersionPill(),
       ])
     }
 
@@ -6778,7 +6966,8 @@
                 makeEl('p', {
                     className: 'code',
                   },
-                  getState().previewPlainText.replaceAll('\n', '<br/>')))
+                  // it's text, not HTML
+                  escHTML(getState().previewPlainText).replaceAll('\n', '<br/>')))
             },
           },
           [
@@ -8741,7 +8930,11 @@
 
             className: 'font-control control-input',
             selected : fontWeight,
-            options  : fontWeights.map(i => ( {
+            // a weight saved outside the editor is added, so the select doesn't show another one
+            options  : [
+              ...fontWeights,
+              ...( fontWeight && !fontWeights.includes(`${ fontWeight }`) ? [ `${ fontWeight }` ] : [] ),
+            ].map(i => ( {
               value: i,
               text : i,
             } )),
@@ -12581,7 +12774,7 @@
         extractPlainText(useLinks.join(' | ')),
         extractPlainText(unsubscribe),
 
-      ].join('  \n')
+      ].join('\n')
     },
     defaults : {
       style        : fontDefaults({
@@ -13450,6 +13643,11 @@
     block.hide_in_plain = el.classList.contains('hide-in-plain')
     block.hide_in_browser = el.classList.contains('hide-in-browser')
 
+    // contact filters written without the editor, like by an AI assistant, are on when they have no filters_enabled
+    if (typeof block.filters_enabled === 'undefined' && ( block.include_filters?.length || block.exclude_filters?.length )) {
+      block.filters_enabled = true
+    }
+
     return block
   }
 
@@ -13973,6 +14171,7 @@
     BlockRegistry,
     registerBlock,
     registerDynamicBlock,
+    isGeneratingHTML,
     getActiveBlock,
     isActiveBlock,
     isEditing,

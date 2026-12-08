@@ -2,14 +2,16 @@
 
 namespace Groundhogg\Abilities\Emails;
 
+use Groundhogg\Abilities\Schemas\Segment_Schema;
 use Groundhogg\Email;
 use Groundhogg\Email_Fonts;
 use Groundhogg\Email_Video_Thumbnail;
 use WP_Error;
 use WP_HTML_Processor;
 use WP_HTML_Tag_Processor;
+use function Groundhogg\block_comment_json;
 use function Groundhogg\get_email_editor_footer;
-use function Groundhogg\html2markdown;
+use function Groundhogg\html2plaintext;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -700,7 +702,7 @@ class Email_Block_Renderer {
 					}
 				}
 
-				return implode( "  \n", [
+				return implode( "\n", [
 					'Copyright ' . $footer['business_name'],
 					$footer['address'],
 					self::markdown( implode( ' | ', $links ) ),
@@ -725,14 +727,14 @@ class Email_Block_Renderer {
 	}
 
 	/**
-	 * HTML as markdown-ish plain text, like extractPlainText() in the editor
+	 * HTML as plain text with Markdown links and images, like extractPlainText() in the editor, see html2plaintext()
 	 *
 	 * @param string $html
 	 *
 	 * @return string
 	 */
 	protected static function markdown( string $html ): string {
-		return $html === '' ? '' : trim( html2markdown( $html ) );
+		return $html === '' ? '' : html2plaintext( $html );
 	}
 
 	/**
@@ -834,6 +836,36 @@ class Email_Block_Renderer {
 			if ( ! empty( $spec[ $flag ] ) ) {
 				$block[ $flag ] = true;
 			}
+		}
+
+		// Contact filters as a segment, like an if_else step's include_condition/exclude_condition
+		foreach ( [ 'include_condition' => 'include_filters', 'exclude_condition' => 'exclude_filters' ] as $condition => $filters ) {
+
+			unset( $block[ $condition ] );
+
+			if ( empty( $spec[ $condition ] ) ) {
+				continue;
+			}
+
+			$converted = is_array( $spec[ $condition ] ) ? Segment_Schema::to_filters( $spec[ $condition ] ) : new WP_Error( 'invalid', __( 'It must be an object.', 'groundhogg' ) );
+
+			if ( is_wp_error( $converted ) ) {
+				$this->errors[] = sprintf(
+				/* translators: 1: where the block is in the specs, 2: the setting, 3: what's wrong */
+					__( 'Block %1$s has a bad %2$s: %3$s', 'groundhogg' ),
+					$path,
+					$condition,
+					$converted->get_error_message()
+				);
+				continue;
+			}
+
+			$block[ $filters ] = $converted;
+		}
+
+		// Contact filters, which the editor only shows when they're switched on
+		if ( ! isset( $spec['filters_enabled'] ) && ( ! empty( $block['include_filters'] ) || ! empty( $block['exclude_filters'] ) ) ) {
+			$block['filters_enabled'] = true;
 		}
 
 		switch ( $type ) {
@@ -991,6 +1023,7 @@ class Email_Block_Renderer {
 	 *
 	 * - fontSize as a number of pixels
 	 * - fontFamily as one of the editor's fonts
+	 * - fontWeight as one of the editor's weights
 	 * - `use` can name a global font, and gives its id. Blocks that don't support global fonts get the font's
 	 *   settings instead.
 	 *
@@ -1007,6 +1040,15 @@ class Email_Block_Renderer {
 
 		if ( ! empty( $style['fontFamily'] ) && is_string( $style['fontFamily'] ) ) {
 			$style['fontFamily'] = Email_Block_Style::normalize_font( $style['fontFamily'] );
+		}
+
+		// One of the editor's weights, or the block's default
+		if ( isset( $style['fontWeight'] ) ) {
+			$style['fontWeight'] = Email_Block_Style::normalize_font_weight( $style['fontWeight'] );
+
+			if ( $style['fontWeight'] === '' ) {
+				unset( $style['fontWeight'] );
+			}
 		}
 
 		if ( isset( $style['use'] ) && $style['use'] !== 'custom' ) {
@@ -1223,7 +1265,12 @@ class Email_Block_Renderer {
 		$attributes = $this->types()[ $block['type'] ]['attributes'] ?? [];
 		$props      = array_diff_key( $block, array_flip( array_merge( self::NOT_IN_COMMENT, $attributes ) ) );
 
-		return self::json( $props );
+		if ( empty( $props ) ) {
+			return '{}';
+		}
+
+		// < and > escaped, as email_kses() leaves the comment when the email is saved
+		return block_comment_json( self::objects_for_json( $props ) );
 	}
 
 	/**
@@ -1948,11 +1995,13 @@ class Email_Block_Renderer {
 		}
 
 		$block['src']      = $thumbnail['src'];
-		$block['title']    = $thumbnail['title'];
 		$block['provider'] = $thumbnail['provider'];
 
+		// a title given in the spec wins over the video's own
+		$block['title'] = trim( (string) $block['title'] ) ?: $thumbnail['title'];
+
 		if ( ! $block['alt'] ) {
-			$block['alt'] = $thumbnail['title'];
+			$block['alt'] = $block['title'];
 		}
 
 		return $block;
