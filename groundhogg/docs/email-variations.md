@@ -5,6 +5,14 @@ contacts: the email in another language, a version for a segment, or a test
 version in an A/B test. Flows, broadcasts and notifications keep referencing the
 original email, and each contact gets the version for them when it's sent.
 
+**Naming.** People see **version** everywhere in the admin: the Versions panel
+and column, "test version", "the French version", notices and errors from the
+editor's REST calls. **Variation** is the word for the code (`Email_Variations`,
+`variation_*` meta, `/variations` routes) and the abilities, whose names
+(`create-email-variation`) can't change, so their labels, descriptions and errors
+say variation too. The authoring guide tells agents to say version to people.
+Don't mix the two on either side.
+
 What is still open or unverified is in `docs/email-variations-follow-ups.md`.
 
 ## Where the code is
@@ -82,10 +90,12 @@ Then:
   variation from the event, and a variation sends itself without resolving again.
 - `Email::get_sent_email()` is the version that actually went out, for callers that
   read the email back after sending.
-- The email is built in the variation's `variation_locale`, or else the contact's
-  language (`switch_to_locale()`), so the plugin's own text in it is in that
-  language too. The event queue also switches to the contact's language around
-  each event.
+- A variation is built in its `variation_locale` with `switch_lang()`, so the
+  plugin's own text and its posts and links are in that language. Anything else is
+  built in the contact's language (`switch_to_locale()`, for the plugin's text),
+  with the multilingual plugin on the site's default language for its posts. The
+  event queue also switches to the contact's locale around each event. See
+  "Switching language" below.
 - A variation can't be broadcast (`Broadcast::schedule()` refuses it) or sent alone
   with `send-email-template`.
 
@@ -119,6 +129,48 @@ Then:
     calls it again after a contact saves a new language.
   - It works because `templates/managed-page.php` is the plugin's own standalone
     template: everything on it is the plugin's gettext. No URLs in emails change.
+  - A version's browser view and archive page also switch the multilingual
+    plugin to its language (`switch_language( $locale, false )`), so its posts are
+    the ones it was sent with.
+- **Switching language.** WPML and Polylang keep a current language of their own,
+  set from the request (the URL, the admin's language switcher, a REST request's
+  `?lang=`, which WPML remembers for the next requests), and filter every post query
+  by it. `switch_to_locale()` doesn't change it. So:
+  - `switch_lang( $locale )` and `restore_lang()` (`Multilingual::switch_language()`
+    and `restore_language()`) switch WordPress' locale and fire
+    `groundhogg/multilingual/switch_content` and `restore_content`. They nest, and
+    every `true` from `switch_lang()` needs its `restore_lang()`. The plugin's
+    language switches even when WordPress doesn't have the locale's translation
+    files. `switch_language( $locale, false )` switches only the plugin's language.
+  - `Multilingual_Content` (`includes/compat/multilingual-content.php`) handles them:
+    `wpml_switch_language` for WPML, `PLL()->curlang` for Polylang, each keeping what
+    it switched from on a stack. TranslatePress translates output, not queries, so
+    it needs nothing.
+  - Posts and terms picked in a block are the email's own (`include`, `exclude`,
+    categories, tags, terms). `Multilingual::translate_ids()` swaps them for their
+    translations while switched (`wpml_object_id`, `pll_get_post`/`pll_get_term`,
+    filter `groundhogg/multilingual/translate_ids`). One without a translation stays.
+    Both plugins would then drop it from the query for being in the wrong language,
+    so a query with `post__in` skips their language filter:
+    `Multilingual::picked_posts_in_any_language()`, hooked on `pre_get_posts` at 99
+    only around the plugin's own post queries, fires
+    `groundhogg/multilingual/query_any_language`. WPML gets
+    `suppress_wpml_where_and_join_filter` in `$query->query`, which is where it reads
+    it. Polylang gets `lang => ''`, and the language clause it already added to the
+    tax query in `parse_query` is taken out.
+  - WPML restores with `wpml_switch_language( null )`, which pops its own stack of
+    switches. Switching back to the previous code instead pushes onto it and leaves
+    its "switched" flag on for the rest of the request.
+  - Used by `Email::send()`, the editor's email preview, and the block preview,
+    which takes the open email's language as `locale`. The editor gets
+    `languageSlugs`, `languageRest` and `defaultLocale`. The post and term pickers
+    search that language's REST root (`Multilingual::get_language_rest_roots()`, built
+    while switched to it) with `?lang=`. One root isn't enough: WPML puts the admin's
+    language in the REST URL as a directory (`/fr/wp-json/`), and that wins over
+    `?lang=`.
+  - A version's pickers show the original's posts by the titles saved in the block
+    (`includedPosts`), in the original's language, while the email shows their
+    translations.
 - **The plugin's own translations after a switch.** `groundhogg_reload_plugin_textdomain()`
   in `groundhogg.php` loads them again on `change_locale`, from the language pack in
   `WP_LANG_DIR/plugins`, the plugin's `languages/`, and the folder registered for the
@@ -189,7 +241,15 @@ variation:
     strings and left none out. The editor also offers the package's title, which is
     the email's title and isn't pulled. Sending to automatic translation from the
     dashboard needs a registered WPML site key; "Translate myself" opens the editor,
-    which may translate it automatically anyway.
+    which may translate it automatically anyway. WPML doesn't follow
+    `switch_to_locale()`: before `switch_lang()`, posts in a French version came from
+    the request's language. With it, a French version sent from a request in either
+    language listed the newest French post and its `/fr/` link, in the HTML and the
+    plain text, and so did its preview and block preview. Picked posts (the merge tag
+    and the block): the French version showed the linked French translation of a
+    picked English post and kept a picked post that has no translation, sent right
+    away and as a broadcast through the event queue. In the editor, with the admin in
+    the other language, each email's canvas and post picker were in its own language.
 - **The footer** is made again when the email is sent in one of the site's languages
   other than its default (`Block_Registry::footer()` on
   `groundhogg/email/block_render`, filter `groundhogg/email/footer/follows_locale`).
@@ -287,7 +347,7 @@ REST:
 
 ## The editor
 
-A "Variations" panel in Email Settings, hidden on templates and global blocks:
+A "Versions" panel in Email Settings, hidden on templates and global blocks:
 
 - Each variation with its status, audience, strings left to translate, a Translate
   button (when the site's AI can translate), and how many blocks are left to check
@@ -299,6 +359,43 @@ A "Variations" panel in Email Settings, hidden on templates and global blocks:
   "Pick as winner" and "Start over".
 - On a variation it links back to the email. Each version opens in its own editor
   rather than as tabs, which would mean the editor holding several emails at once.
+
+Variations aren't rows of their own in the emails list (`admin/emails/emails-table.php`).
+The list's columns are Email (the title, with the subject and sender under it; the
+sender links to `?from_profile=<key>` in the same view, which the list's request
+query turns into a filter),
+Versions, Campaigns, Used in and Updated (with the author under it). Used in counts
+the flows with a committed send email step for it and its broadcasts that aren't
+cancelled; clicking it opens a MakeEl `Sidebar` (`assets/js/admin/emails/emails-list.js`)
+with a link to each step and the newest 20 broadcasts. The quick edit and the Edit
+bulk action (a `SidebarEditor` that changes the sender and type of the checked emails
+and adds them to or takes them out of campaigns, `ajax_save_email_bulk_edit()`) leave
+a version's type alone: it's its email's. Versions is
+there when the site is in more than one language or some email has variations, and
+left out of the template and global block views. It holds:
+
+Each kind of version is a line led by a dashicon, `version_line()`: translation for
+languages, randomize for the A/B test, groups for audiences. The icon names its kind
+in a tooltip and in screen-reader text.
+
+- Languages: one code per language other than the default, like FR, for each of the site's
+  languages and each of the email's language versions, so a site with no
+  multilingual plugin still shows its language versions. The code is the
+  multilingual plugin's slug, or the locale's language (FR-CA when two languages in
+  the row share a language). A filled code links to that version, an outlined one
+  is a draft, and a grey one means the site has the language but there's no
+  version yet.
+- A/B test: a letter per version, A for the email,
+  then B, C… for its test versions in the order they were added (like their default
+  titles, but going by position, so a renamed or deleted version can make them
+  differ). Once there's a winner it's green and the rest are greyed out. B and on
+  link to their versions.
+- Audiences: the versions for filter audiences, and any for the default language,
+  by title.
+
+A `.gh-tooltip` on hover names each code's language, or gives a letter's title and
+share of the test, or which one won; the `aria-label` says the same. When an add-on
+takes the Versions column out, the same lines go under the title.
 
 ## Decisions
 

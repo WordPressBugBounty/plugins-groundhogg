@@ -6,7 +6,7 @@ Donate link: https://groundhogg.io/pricing/
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 4.14
+Stable tag: 4.14.1
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl.md
 
@@ -333,6 +333,35 @@ You can purchase a premium plan for access to support and our premium add-ons & 
 You can report security bugs through the Patchstack Vulnerability Disclosure Program. The Patchstack team helps validate, triage and handle any security vulnerabilities. [Report a security vulnerability.]( https://patchstack.com/database/vdp/9e5fb9d9-417e-4ba2-a0bf-8b7529b7122b )
 
 == Changelog ==
+
+= 4.14.1 (2026-12-12) =
+* ADDED Quick edit from the emails and flows lists. A side panel changes an email's title, status, subject, preview text, sender, type and campaigns, or a flow's title, status, description and campaigns, and can create new campaigns.
+* ADDED Bulk edit emails. The Edit bulk action opens a side panel that changes the sender and type of the checked emails, and adds them to or removes them from campaigns. It replaces the Add to campaign and Remove from campaign bulk actions.
+* TWEAKED More compact emails and flows lists.
+ * Emails show their subject and sender under the title, and flows show their steps. The author is under the date it was updated. Clicking an email's sender lists the emails sent from it.
+ * A Used in column counts the flows and broadcasts that send an email. Clicking it opens a panel with a link to each step that sends it and to its broadcasts.
+ * A Versions column shows an email's versions, instead of listing their titles under the email's. It has a code for each language, linked to the email's version in it, and on a site in more than one language, for each language without one too. An A/B test has a letter for each version, showing its share of the test, or which one won. Versions for other audiences are listed by title. An icon marks each kind.
+ * A Stats column shows how many contacts are in a flow, were added and converted, and when the last one entered.
+* TWEAKED Better filters for the emails, flows and logs lists.
+ * Filters in a link, like an email's sender or a flow's author or campaign, show as filter chips, so removing the chip removes the filter.
+ * The search button shows how many items the filters match before you search.
+ * The emails' From User filter is now a Sender filter, and Flow, Sent and Unused are now Used in flow, Was sent and Is unused. The Was sent chip shows its date range.
+ * The logs have an Event type filter.
+* TWEAKED The email editor's Variations panel is now called Versions, and its messages say version throughout.
+* TWEAKED The SureDonation and WPSubscription integrations can be installed and updated from the Extensions page.
+* TWEAKED With an admin theme, tag names in the tags list are smaller, so long names don't wrap into a large pill.
+* TWEAKED Custom fields can't be named after one of a contact's own fields, like `email` or `owner_id`.
+* FIXED Since 4.5.15, REST API requests on PHP 7.4 stopped with a fatal error, which broke most of Groundhogg's admin screens.
+* FIXED With WPML or Polylang, the posts in an email's language version were in whatever language the site was being browsed in, not the version's language.
+ * A version lists the newest posts in its language, and posts picked in a block or the `{posts}` merge tag are swapped for their translations. A picked post without a translation still shows.
+ * Emails that aren't a language version list the posts in the site's default language.
+ * The email editor's previews and its post, category and tag pickers are in the open email's language.
+* FIXED With WPSubscription active, the pagination of lists like Emails and Contacts sat in the middle of the page instead of on the right.
+* FIXED Updating an activity through the REST API, or from an add-on, stopped with a fatal error.
+* FIXED Deprecation notices on PHP 8.5.
+* SECURITY Hardened how merge tags are replaced in post content, through the `[ghr]` shortcode or blocks with merge tags turned on. Credit: btmc, via Patchstack.
+* SECURITY Hardened auto-login links. Links in emails sent before this update take the contact to the login page instead. Credit: Wordfence PRISM, via Wordfence.
+* SECURITY Hardened the permission checks for deleting a contact's files. Credit: Wordfence PRISM, via Wordfence.
 
 = 4.14 (2026-12-08) =
 * ADDED Translate emails with WPML: send an email to WPML from the Variations panel to translate it in Translation Management, then "Get from WPML" brings the translations into its language versions. Needs WPML String Translation.

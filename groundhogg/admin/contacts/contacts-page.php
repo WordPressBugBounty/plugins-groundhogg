@@ -238,6 +238,7 @@ class Contacts_Page extends Admin_Page {
 					'default_tab'                  => get_default_contact_tab(),
 					'meta_exclusions'              => $this->get_meta_key_exclusions(),
 					'gh_contact_custom_properties' => Properties::instance()->get_all(),
+					'reserved_field_names'         => Properties::reserved_names(),
 					'marketable'                   => $contact->is_marketable(),
 					'unsubReasons'                 => get_unsub_reasons(),
 					'i18n'                         => [
@@ -866,6 +867,10 @@ class Contacts_Page extends Admin_Page {
 
 		if ( ! $contact ) {
 			return new WP_Error( 'error', 'The given contact does not exist.' );
+		}
+
+		if ( ! current_user_can( 'edit_contact', $contact ) ) {
+			$this->wp_die_no_access();
 		}
 
 		$folders = $contact->get_uploads_folder();

@@ -13,6 +13,7 @@ use function Groundhogg\base64_json_encode;
 use function Groundhogg\create_object_from_type;
 use function Groundhogg\dashicon_e;
 use function Groundhogg\ensure_array;
+use function Groundhogg\get_request_query;
 use function Groundhogg\get_request_var;
 use function Groundhogg\get_url_var;
 use function Groundhogg\header_icon;
@@ -338,6 +339,50 @@ abstract class Admin_Page extends Supports_Errors {
 	}
 
 	/**
+	 * Put an object in exactly these campaigns, like the REST API does when it's given campaigns
+	 *
+	 * @param \Groundhogg\Base_Object $object
+	 * @param int[]                   $campaign_ids
+	 *
+	 * @return void
+	 */
+	protected function set_campaigns( $object, array $campaign_ids ) {
+
+		$campaign_ids = wp_parse_id_list( $campaign_ids );
+		$has          = array_map( function ( $campaign ) {
+			return $campaign->get_id();
+		}, $object->get_related_objects( 'campaign' ) );
+
+		foreach ( array_diff( $campaign_ids, $has ) as $campaign_id ) {
+			$campaign = new \Groundhogg\Campaign( $campaign_id );
+
+			if ( $campaign->exists() ) {
+				$object->create_relationship( $campaign );
+			}
+		}
+
+		foreach ( array_diff( $has, $campaign_ids ) as $campaign_id ) {
+			$object->delete_relationship( new \Groundhogg\Campaign( $campaign_id ) );
+		}
+	}
+
+	/**
+	 * The campaigns an object is in, for a quick edit's campaign picker
+	 *
+	 * @param \Groundhogg\Base_Object $object
+	 *
+	 * @return array[] [ id, text ]
+	 */
+	protected function get_campaign_options( $object ): array {
+		return array_values( array_map( function ( $campaign ) {
+			return [
+				'id'   => $campaign->get_id(),
+				'text' => $campaign->get_name(),
+			];
+		}, $object->get_related_objects( 'campaign' ) ) );
+	}
+
+	/**
 	 * @param $action
 	 *
 	 * @return bool
@@ -547,7 +592,7 @@ abstract class Admin_Page extends Supports_Errors {
 	        <?php html()->hidden_GET_inputs( true ); ?>
 	        <?php $this->table_filters_input(); ?>
             <input type="hidden" name="page" value="<?php echo esc_attr( get_request_var( 'page' ) ); ?>">
-            <div style="float: right" class="gh-input-group">
+            <div style="float: right" class="gh-input-group space-below-10">
                 <button type="submit" id="search-submit"
                         class="gh-button primary small"><?php esc_html_e( 'Search', 'groundhogg' ); ?></button>
             </div>
@@ -572,12 +617,26 @@ abstract class Admin_Page extends Supports_Errors {
 		<?php
 	}
 
+	/**
+	 * Enqueue the table filters
+	 *
+	 * Besides the filters the JS registers itself, $config can have:
+	 * - stringColumns, numberColumns: [ column => label ]
+	 * - selectColumns: [ column => [ label, [ value => label ] ] ]
+	 * - dateColumns, futureDateColumns, pastDateColumns: [ column => label ]
+	 * - columnVars: [ var => callable( $value, array $query ) ], see get_column_var_filters()
+	 * - legacyFilters: [ type => callable( array $filter ) ], the filter that replaced a filter of that type
+	 *
+	 * @param array $config
+	 *
+	 * @return void
+	 */
 	protected function enqueue_table_filters( $config = [] ) {
 
 		$this->has_table_filters = true;
 
 		$filters = get_url_var( 'include_filters', base64_json_encode( [] ) );
-		$filters = Filters::sanitize( base64_json_decode( $filters ) );
+		$filters = Filters::sanitize( base64_json_decode( $filters ) ?: [] );
 
 		wp_enqueue_style( 'groundhogg-admin-filters' );
 		wp_enqueue_script( 'groundhogg-admin-filters' );
@@ -589,7 +648,135 @@ abstract class Admin_Page extends Supports_Errors {
 			'filters' => $filters,
 		];
 
-		wp_add_inline_script( 'groundhogg-admin-filters', 'var GroundhoggTableFilters = ' . wp_json_encode( array_merge( $configDefaults, $config ) ), 'before' );
+		$config  = array_merge( $configDefaults, $config );
+		$filters = $config['filters'];
+
+		// a filter that was replaced by another, from an old link or bookmark, shows as the new one
+		$legacy_filters  = $config['legacyFilters'] ?? [];
+		$replaced_legacy = false;
+
+		unset( $config['legacyFilters'] );
+
+		if ( ! empty( $legacy_filters ) ) {
+			$filters = array_map( function ( $group ) use ( $legacy_filters, &$replaced_legacy ) {
+				return array_map( function ( $filter ) use ( $legacy_filters, &$replaced_legacy ) {
+
+					$type = $filter['type'] ?? '';
+
+					if ( ! isset( $legacy_filters[ $type ] ) || ! is_callable( $legacy_filters[ $type ] ) ) {
+						return $filter;
+					}
+
+					$replaced_legacy = true;
+
+					return call_user_func( $legacy_filters[ $type ], $filter );
+				}, $group );
+			}, $filters );
+
+			$filters = Filters::sanitize( $filters );
+		}
+
+		// a link to the table filtered by a column, like from_profile=default, shows that as a filter
+		[ $column_filters, $column_vars ] = $this->get_column_var_filters( $config );
+
+		if ( ! empty( $column_filters ) ) {
+			$column_filters = Filters::sanitize( $column_filters );
+
+			// the column filters apply to every OR group
+			$filters = empty( $filters ) ? [ $column_filters ] : array_map( function ( $group ) use ( $column_filters ) {
+				return array_merge( $group, $column_filters );
+			}, $filters );
+		}
+
+		$config['filters'] = $filters;
+		// the JS takes these out of the search form, the filters have them now
+		$config['columnVars'] = $column_vars;
+		// the search form submits the filters as they are here, not as they were in the URL
+		$config['rewriteFilters'] = ! empty( $column_vars ) || $replaced_legacy;
+
+		wp_add_inline_script( 'groundhogg-admin-filters', 'var GroundhoggTableFilters = ' . wp_json_encode( $config ), 'before' );
+	}
+
+	/**
+	 * The table filters for the column vars in the URL, like ?from_profile=default
+	 *
+	 * The table applies a column var itself, but without this it doesn't show in the table filters, and the search
+	 * form keeps it even after the filter is taken off.
+	 *
+	 * A var is translated by the callable for it in $config['columnVars'], called with the var's value and the
+	 * request query. It returns the filter, an empty array when another var's filter covers it (like step_id with
+	 * funnel_id), or null to leave the var as it is. The columns of stringColumns, numberColumns and selectColumns are
+	 * translated to their own filter when the value is one value.
+	 *
+	 * @param array $config the table filters config
+	 *
+	 * @return array [ filters, the vars they're from ]
+	 */
+	protected function get_column_var_filters( array $config ): array {
+
+		$query       = get_request_query();
+		$translators = $config['columnVars'] ?? [];
+
+		$equals = function ( $column ) {
+			return function ( $value ) use ( $column ) {
+				return is_scalar( $value ) ? [ 'type' => $column, 'compare' => 'equals', 'value' => (string) $value ] : null;
+			};
+		};
+
+		foreach ( array_keys( array_merge( $config['stringColumns'] ?? [], $config['numberColumns'] ?? [] ) ) as $column ) {
+			$translators += [ $column => $equals( $column ) ];
+		}
+
+		foreach ( array_keys( $config['selectColumns'] ?? [] ) as $column ) {
+			$translators += [
+				$column => function ( $value ) use ( $column ) {
+					return is_scalar( $value ) ? [ 'type' => $column, 'value' => (string) $value ] : null;
+				}
+			];
+		}
+
+		$filters = [];
+		$vars    = [];
+
+		foreach ( $translators as $var => $translate ) {
+
+			if ( ! isset( $query[ $var ] ) || $query[ $var ] === '' || ! is_callable( $translate ) ) {
+				continue;
+			}
+
+			$filter = call_user_func( $translate, $query[ $var ], $query );
+
+			if ( ! is_array( $filter ) ) {
+				continue;
+			}
+
+			$vars[] = $var;
+
+			if ( ! empty( $filter ) ) {
+				$filters[] = $filter;
+			}
+		}
+
+		return [ $filters, $vars ];
+	}
+
+	/**
+	 * Translates ?related[ID]=1&related[type]=campaign, which the campaigns column links to, to the campaigns filter
+	 *
+	 * @param mixed $related
+	 *
+	 * @return array|null
+	 */
+	public static function related_campaign_filter( $related ) {
+
+		if ( ! is_array( $related ) || ( $related['type'] ?? '' ) !== 'campaign' || ! absint( $related['ID'] ?? 0 ) ) {
+			return null;
+		}
+
+		return [
+			'type'      => 'campaigns',
+			'campaigns' => [ absint( $related['ID'] ) ],
+		];
 	}
 
 	/**

@@ -1029,6 +1029,23 @@ function do_replacements( $content = '', $contact_id = 0, $context = 'html' ) {
 }
 
 /**
+ * Replace merge tags in HTML someone else wrote, like post content, without letting them change its structure.
+ *
+ * Merge tags are only replaced inside a single run of text or a single attribute value,
+ * and attribute values are escaped, see Html_Merge_Tags.
+ *
+ * @param string      $html
+ * @param int|Contact $contact_id
+ *
+ * @return string
+ */
+function do_html_replacements( $html = '', $contact_id = 0 ) {
+	return Html_Merge_Tags::replace( (string) $html, function ( $piece ) use ( $contact_id ) {
+		return do_replacements( $piece, $contact_id );
+	} );
+}
+
+/**
  * Pass plain as the context to do_replacements
  *
  * @param string $content
@@ -5485,6 +5502,26 @@ function pass_hasher() {
 }
 
 /**
+ * What a permissions key is hashed as. An auto_login key signs in as the contact's linked user,
+ * so it is bound to the user the contact was linked to when the key was made. Linking the contact
+ * to someone else later, however that happens, leaves the key unable to sign anyone in.
+ *
+ * @param string  $key
+ * @param Contact $contact
+ * @param string  $usage
+ *
+ * @return string
+ */
+function permissions_key_secret( $key, $contact, $usage ) {
+
+	if ( $usage !== 'auto_login' ) {
+		return $key;
+	}
+
+	return $key . '|' . $contact->get_user_id();
+}
+
+/**
  * Generate a key which can be used to perform high level operations that requires a level of authentication
  * For example change email preferences or auto-login.
  *
@@ -5503,8 +5540,12 @@ function generate_permissions_key( $contact = false, $usage = 'preferences', $ex
 		return false;
 	}
 
-	// Cache key is a combo of the contact ID and the usage case
+	// Cache key is a combo of the contact ID and the usage case, and the linked user an auto_login key is bound to
 	$cache_key = $contact->get_id() . ':' . $usage . ':' . $expiration;
+
+	if ( $usage === 'auto_login' ) {
+		$cache_key .= ':' . $contact->get_user_id();
+	}
 
 	// If a key was already created for the given contact within the current runtime
 	$key = wp_cache_get( $cache_key, 'permissions_keys', false, $found );
@@ -5526,7 +5567,7 @@ function generate_permissions_key( $contact = false, $usage = 'preferences', $ex
 	get_db( 'permissions_keys' )->add( [
 		'contact_id'       => $contact->get_id(),
 		'usage_type'       => sanitize_key( $usage ),
-		'permissions_key'  => pass_hasher()->HashPassword( $key ),
+		'permissions_key'  => pass_hasher()->HashPassword( permissions_key_secret( $key, $contact, $usage ) ),
 		'delete_after_use' => $delete_after_use,
 		'expiration_date'  => Ymd_His( time() + $expiration )
 	] );
@@ -5614,8 +5655,10 @@ function check_permissions_key( $key, $contact = false, $usage = 'preferences' )
 		return false;
 	}
 
+	$secret = permissions_key_secret( $key, $contact, $usage );
+
 	foreach ( $keys as $permissions_key ) {
-		if ( pass_hasher()->CheckPassword( $key, $permissions_key->permissions_key ) ) {
+		if ( pass_hasher()->CheckPassword( $secret, $permissions_key->permissions_key ) ) {
 
 			// Maybe delete after
 			if ( $permissions_key->delete_after_use ) {
@@ -7581,6 +7624,11 @@ function enqueue_email_block_editor_assets( $extra = [] ) {
 			'logo' => has_custom_logo() ? wp_get_attachment_image_src( get_theme_mod( 'custom_logo' ), 'full' ) : false,
 		],
 		'post_types'     => $post_types,
+		// the multilingual plugin's slug for each language, so post pickers and previews list the posts in the
+		// email's language: a language version's, or the site's default for any other email
+		'languageSlugs'  => Multilingual::get_language_slugs(),
+		'languageRest'   => Multilingual::is_active() ? Multilingual::get_language_rest_roots() : [],
+		'defaultLocale'  => Multilingual::is_active() ? Multilingual::get_default_locale() : '',
 		'senderProfiles' => get_sender_profiles(),
 		// whether there's an inbox to send replies to, for the setting of an email that does
 		'inboxActive'    => \Groundhogg\Classes\Inbox::is_active(),
@@ -8986,6 +9034,31 @@ function is_sending( $sending = null ) {
 	$_sending = $sending;
 
 	return $_sending;
+}
+
+/**
+ * Switch to a language, both WordPress' locale and the multilingual plugin's language, so text, posts and links are in
+ * it. Undo it with restore_lang() whenever it returns true.
+ *
+ * @see Multilingual::switch_language()
+ *
+ * @param string $locale a WordPress locale, like fr_FR
+ *
+ * @return bool
+ */
+function switch_lang( $locale ): bool {
+	return Multilingual::switch_language( $locale );
+}
+
+/**
+ * Go back to the language before the last switch_lang()
+ *
+ * @see Multilingual::restore_language()
+ *
+ * @return bool
+ */
+function restore_lang(): bool {
+	return Multilingual::restore_language();
 }
 
 /**

@@ -1817,6 +1817,8 @@
     const {
       id = '',
       filters = [],
+      columnVars = [],
+      rewriteFilters = false,
       ...TableFilterConfig
     } = GroundhoggTableFilters
 
@@ -1828,6 +1830,80 @@
 
     $(() => {
 
+      // column vars from the URL, like from_profile, are in the filters now, so the search form submits them as
+      // filters and not as the var too, which would keep filtering by it after its filter is taken off. A replaced
+      // filter from the URL, like from_user, is submitted as the filter that replaced it.
+      if (rewriteFilters || columnVars.length) {
+        document.querySelectorAll('form.search-form').forEach(form => {
+          form.querySelectorAll('input[type="hidden"]').forEach(input => {
+            if (columnVars.includes(input.name)) {
+              input.remove()
+            }
+          })
+
+          let input = form.querySelector('input[name="include_filters"]')
+
+          if (input) {
+            input.value = urlEncodeFilters(filters)
+          }
+        })
+      }
+
+      const filtersInput = document.querySelector('form.search-form input[name="include_filters"]')
+      const searchForm = filtersInput?.form
+
+      let countController
+      let countTimeout
+
+      // shows on the search button how many items the table would have, like the contacts search. Tables have no
+      // common count endpoint, so this gets the page the form would submit, with one row, and reads its item count.
+      const countItems = () => {
+
+        const button = searchForm?.querySelector('#search-submit')
+
+        if (!button) {
+          return
+        }
+
+        clearTimeout(countTimeout)
+        countController?.abort()
+
+        countTimeout = setTimeout(async () => {
+
+          countController = new AbortController()
+
+          const params = new URLSearchParams(new FormData(searchForm))
+          params.delete('paged')
+          params.set('limit', '1')
+
+          try {
+            const response = await fetch(`${ window.location.pathname }?${ params }`, {
+              signal     : countController.signal,
+              credentials: 'same-origin',
+            })
+
+            const page = new DOMParser().parseFromString(await response.text(), 'text/html')
+            const count = page.querySelector('.displaying-num')
+
+            if (!count) {
+              return
+            }
+
+            const total = parseInt(count.textContent.replace(/\D/g, '')) || 0
+
+            button.textContent = sprintf(
+              /* translators: %s: the number of items in the table */
+              _n('Show %s result', 'Show %s results', total, 'groundhogg'), formatNumber(total))
+          }
+          catch (e) {
+            // aborted by a newer count, or the page didn't load, the button keeps its last text
+          }
+        }, 300)
+      }
+
+      // the text search changes the count too
+      searchForm?.addEventListener('input', countItems)
+
       let tableFiltersEl = document.getElementById('table-filters')
 
       if (tableFiltersEl) {
@@ -1835,8 +1911,14 @@
           id,
           filterRegistry: TableFilterRegistry,
           filters,
-          onChange      : filters => document.querySelector(
-            'form.search-form input[name="include_filters"]').value = urlEncodeFilters(filters),
+          onChange      : filters => {
+
+            if (filtersInput) {
+              filtersInput.value = urlEncodeFilters(filters)
+            }
+
+            countItems()
+          },
         }))
       }
 

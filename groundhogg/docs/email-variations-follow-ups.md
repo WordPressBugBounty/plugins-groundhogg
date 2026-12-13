@@ -14,6 +14,7 @@ Items marked **Decision** need Adrian's answer first.
 | 5 | Editor UI for filter audiences, order and test weights | medium | No |
 | 6 | Weglot | small | No, **Decision** |
 | 7 | Variations for global blocks | n/a | Not doing, **Decision** |
+| 8 | Switching language: Polylang and picked posts not run | small | No |
 
 ## 1. Verify what was never run
 
@@ -34,8 +35,8 @@ These are the riskiest gaps, because some of them send email to real audiences.
     language, in a browser.
 - **The 4.13 update on a site that hasn't had `parent_id` added by hand.**
   groundhogg.dev got the column manually, so the upgrade path is unexercised.
-- **The editor's Variations panel in a browser**: the "blocks to check by hand"
-  line, on a language variation with a global block or posts in it.
+- **The editor's Versions panel in a browser**: the "blocks to check by hand"
+  line, on a language version with a global block or posts in it.
 - **A plain-text email with accented text and another script, opened in a mail
   client.** Servers without mbstring still go through the old `iconv()` path, which
   garbles non-Latin scripts.
@@ -85,7 +86,7 @@ scheduling and record `failed` with the reason.
 Proposal:
 
 1. **Notify.** On `failed`, add a notification for users who can schedule
-   broadcasts, naming the email and the reason, and linking to its Variations panel.
+   broadcasts, naming the email and the reason, and linking to its Versions panel.
    - Use `notices()->add_notification( $id, [ 'title', 'message', 'type' => 'error',
      'cap' => 'schedule_broadcasts', 'location' => 'both' ] )`. It is stored, and
      gated by the capability.
@@ -94,7 +95,7 @@ Proposal:
    - Remove the notification on retry, or when the test is restarted.
    - Also email the user who scheduled the test. The record needs no new field:
      the sample's `Broadcast::get_scheduled_by_id()` already has that user.
-2. **"Send the winner now."** A button in the Variations panel's A/B section,
+2. **"Send the winner now."** A button in the Versions panel's A/B section,
    shown when the record is `failed` or stale `finishing`. It calls a new
    `Email_Variations::retry_broadcast_test( Email $email )` that re-runs the send
    half of `finish_broadcast_test()` with the stored winner, query and schedule.
@@ -141,7 +142,7 @@ Proposal: when `$this->is_variation()`, allow only `draft` and `ready`. One test
 ## 5. Editor UI for filter audiences, order and test weights
 
 Agents can already do all of this through `create-` and `update-email-variation`.
-The editor's Variations panel can only add a language or an evenly split test
+The editor's Versions panel can only add a language or an evenly split test
 version; a filter audience shows as a label and can't be changed there.
 
 Proposal, all inside the existing panel (`VariationsControls` and friends in
@@ -200,6 +201,22 @@ inside block rendering, a second place where "which version" is decided.
 Recommendation: don't build it. Add one sentence to the email authoring guide
 (`includes/abilities/guides/email.md`) saying to use a separate global block per
 language.
+
+## 8. Switching language: what wasn't run
+
+`switch_lang()` (see "Switching language" in `docs/email-variations.md`) was run on
+WPML 5.1 (WPML's sandbox): latest and picked posts, sending and the event queue,
+previews and pickers. Not run yet:
+
+- **Polylang.** Only read in Polylang 3.9's code (`PLL()->curlang` is what its admin,
+  front end and REST query filters read, `languages->get()` takes a locale, and its
+  language clause is added in `parse_query`). Run a French version with latest and
+  picked posts on groundhogg.dev, which has Polylang installed, sending right away
+  and from cron, and its editor's picker with the admin in the other language.
+- **WPML 5.4.** Read in its code: `switch_lang( null )` pops a stack of switches,
+  which the restore relies on. groundhogg-fresh has WPML 5.4.2 installed and linked
+  to the core checkout, but its setup wizard needs a site key before WPML loads its
+  query filters. Run a send and a restore there once there's a key.
 
 ## Open questions for Adrian
 
