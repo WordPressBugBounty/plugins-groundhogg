@@ -501,6 +501,8 @@ class Events_Page extends Tabbed_Admin_Page {
 			$query_params['include'] = $items;
 		}
 
+		$broadcast_ids = Broadcast::get_ids_by_events( $query_params );
+
 		$query = new Table_Query( 'events' );
 		$query->set_query_params( $query_params );
 
@@ -515,6 +517,8 @@ class Events_Page extends Tabbed_Admin_Page {
 
 		// Move the events over...
 		get_db( 'events' )->move_events_to_queue( [ 'status' => Event::WAITING ], true );
+
+		Broadcast::refresh_failed_counts( $broadcast_ids );
 
         switch ( $query_params['status'] ) {
             case Event::FAILED:
@@ -559,9 +563,13 @@ class Events_Page extends Tabbed_Admin_Page {
 			$query_params['include'] = $items;
 		}
 
+		$broadcast_ids = Broadcast::get_ids_by_events( $query_params );
+
 		$query = new Table_Query( 'events' );
 		$query->set_query_params( $query_params );
 		$result = $query->delete();
+
+		Broadcast::refresh_failed_counts( $broadcast_ids );
 
 		if ( $result !== false ) {
 			/* translators: %s: the number of events purged */
@@ -581,17 +589,12 @@ class Events_Page extends Tabbed_Admin_Page {
 			$this->wp_die_no_access();
 		}
 
-		global $wpdb;
-
 		$events = get_db( 'event_queue' );
 
-		$time = time() - ( 5 * MINUTE_IN_SECONDS );
-		$wpdb->query( "UPDATE {$events->get_table_name()} SET claim = '' WHERE claim != '' AND time < $time" );
-		$wpdb->query( "UPDATE {$events->get_table_name()} SET status = 'complete' WHERE status = 'in_progress' AND time < $time" );
+		$events->release_stale_claims();
+		$events->resolve_interrupted_events();
 
-		$events->move_events_to_history( [
-			'status' => [ Event::COMPLETE, Event::SKIPPED, Event::FAILED ]
-		] );
+		$events->move_finished_to_history();
 
 		get_db( 'events' )->move_events_to_queue( [
 			'status' => Event::WAITING
@@ -638,11 +641,15 @@ class Events_Page extends Tabbed_Admin_Page {
 			$this->wp_die_no_access();
 		}
 
+		$broadcast_ids = Broadcast::get_ids_by_events( [ 'ID' => wp_parse_id_list( $this->get_items() ) ] );
+
 		// Move the events over... only delete if the status is not complete
 		get_db( 'events' )->move_events_to_queue( [ 'ID' => $this->get_items() ], get_request_var( 'status' ) === Event::COMPLETE ? false : true, [
 			'time'   => time(),
 			'status' => Event::WAITING
 		] );
+
+		Broadcast::refresh_failed_counts( $broadcast_ids );
 
 		/* translators: %d: the number of events rescheduled */
 		$this->add_notice( 'scheduled', sprintf( _nx( '%d event rescheduled', '%d events rescheduled', count( $this->get_items() ), 'notice', 'groundhogg' ), count( $this->get_items() ) ) );
@@ -1121,9 +1128,29 @@ ORDER BY ID" );
 
 				$results = $wpdb->query( "
 UPDATE {$events->get_table_name()} 
-SET status = 'waiting', claim = '' 
-WHERE status IN ( 'in_progress', 'waiting' ) AND `time` $compare {$time}
+SET claim = '', time_claimed = 0
+WHERE status = 'waiting' AND `time` $compare {$time}
 ORDER BY ID" );
+
+				// These started already, so running them again could send the same thing twice
+				$interrupted = event_queue_db()->resolve_interrupted_events();
+
+				if ( $interrupted ) {
+					event_queue_db()->move_events_to_history( [
+						'status' => Event::FAILED
+					] );
+
+					$this->add_notice( 'interrupted', sprintf(
+						/* translators: %s: number of events */
+						_n(
+							'%s event was interrupted while it was running, so it may have been sent already. It\'s in the failed events, where you can retry it.',
+							'%s events were interrupted while they were running, so they may have been sent already. They\'re in the failed events, where you can retry them.',
+							$interrupted,
+							'groundhogg'
+						),
+						number_format_i18n( $interrupted )
+					), 'warning' );
+				}
 
 				$this->add_notice( 'success', $results ?
 					sprintf( '%s events have been rescheduled to run immediately!', number_format_i18n( $results ) ) :
